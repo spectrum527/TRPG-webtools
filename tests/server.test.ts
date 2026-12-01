@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -956,11 +956,37 @@ describe('真实多人房间服务', () => {
 });
 
 describe('主持人灵感服务', () => {
-  const request = (url: string, session: Session, prompt = '让旅店里出现一个线索') =>
+  beforeEach(() => {
+    vi.stubEnv('GEMINI_MODEL', undefined);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  const request = (
+    url: string,
+    session: Session,
+    prompt = '让旅店里出现一个线索',
+    thinkingLevel?: unknown,
+  ) =>
     fetch(`${url}/api/inspiration`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${session.token}` },
-      body: JSON.stringify({ roomCode: session.roomCode, memberId: session.memberId, prompt }),
+      body: JSON.stringify({
+        roomCode: session.roomCode,
+        memberId: session.memberId,
+        prompt,
+        thinkingLevel,
+      }),
+    });
+  const example = { suggestion: '柜台下藏着一封信。', example: '老板悄悄将信推到你面前。' };
+  const geminiReply = async () =>
+    Response.json({
+      candidates: [
+        {
+          content: {
+            parts: [{ thought: true, text: '构思线索' }, { text: JSON.stringify(example) }],
+          },
+        },
+      ],
     });
   it('未配置时明确返回 503，并拒绝玩家与无效凭证', async () => {
     const { url } = await setup({ geminiKey: '' });
@@ -968,58 +994,88 @@ describe('主持人灵感服务', () => {
       player = await client(url);
     const h = await create(host),
       p = await joinRoom(player, h.room.code);
-    expect(await (await fetch(`${url}/api/status`)).json()).toEqual({ aiConfigured: false });
+    expect(await (await fetch(`${url}/api/status`)).json()).toEqual({
+      aiConfigured: false,
+      aiModel: 'gemini-4-hydrogen',
+    });
     expect((await request(url, h.session)).status).toBe(503);
     expect((await request(url, p.session)).status).toBe(403);
     expect((await request(url, { ...h.session, token: '0'.repeat(64) })).status).toBe(401);
   });
 
   it('只在显式请求时调用 Gemini，过滤私密日志并校验结构和频率', async () => {
-    const calls: { url: string; init: RequestInit }[] = [];
-    const fakeFetch: typeof fetch = async (input, init) => {
-      calls.push({ url: String(input), init: init! });
-      return new Response(
-        JSON.stringify({
-          candidates: [
-            {
-              content: {
-                parts: [
-                  {
-                    text: JSON.stringify({
-                      suggestion: '柜台下藏着一封信。',
-                      example: '老板悄悄将信推到你面前。',
-                    }),
-                  },
-                ],
-              },
-            },
-          ],
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      );
-    };
+    const fakeFetch = vi.fn<typeof fetch>(geminiReply);
     const { url } = await setup({ geminiKey: 'test-key', fetch: fakeFetch });
     const host = await client(url);
     const h = await create(host);
     await action(host, { type: 'scene', title: '余烬旅店', description: '风雨之夜' });
     await action(host, { type: 'roll', expression: '1d20', visibility: 'host' });
-    expect(calls).toHaveLength(0);
+    expect(fakeFetch).not.toHaveBeenCalled();
     const response = await request(url, h.session, '主持私有便笺');
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      suggestion: '柜台下藏着一封信。',
-      example: '老板悄悄将信推到你面前。',
-    });
-    expect(calls).toHaveLength(1);
-    expect(new Headers(calls[0]!.init.headers).get('x-goog-api-key')).toBe('test-key');
-    const body = JSON.parse(calls[0]!.init.body as string);
+    expect(await response.json()).toEqual(example);
+    expect(fakeFetch).toHaveBeenCalledTimes(1);
+    const [modelUrl, init] = fakeFetch.mock.calls[0]!;
+    expect(modelUrl).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent',
+    );
+    expect(new Headers(init?.headers).get('x-goog-api-key')).toBe('test-key');
+    const body = JSON.parse(init?.body as string);
+    expect(body.generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'high' });
+    expect(body.generationConfig).not.toHaveProperty('maxOutputTokens');
     const prompt = JSON.parse(body.contents[0].parts[0].text);
     expect(prompt.context).toMatchObject({ scene: { title: '余烬旅店' }, recentMessages: [] });
-    expect((await request(url, h.session)).status).toBe(429);
+    expect((await request(url, h.session, '换个思路', 'xhigh')).status).toBe(429);
     const view = await success<RoomConnection>(host, 'room:resume', h.session);
     expect(
       view.room.log.some((e) => e.content.includes('主持私有便笺') || e.content.includes('柜台下')),
     ).toBe(false);
+  });
+
+  it('拒绝无效推理强度，按主持人的每次选择请求 Hydrogen', async () => {
+    let now = Date.now();
+    const fakeFetch = vi.fn<typeof fetch>(geminiReply);
+    const { url } = await setup({ geminiKey: 'test-key', fetch: fakeFetch, now: () => now });
+    const host = await client(url);
+    const { session } = await create(host);
+    for (const invalid of ['minimal', '', null, 2]) {
+      expect((await request(url, session, '线索', invalid)).status).toBe(400);
+    }
+    expect(fakeFetch).not.toHaveBeenCalled();
+    for (const level of ['xhigh', 'low', 'medium', 'high']) {
+      expect((await request(url, session, '线索', level)).status).toBe(200);
+      const init = fakeFetch.mock.lastCall![1]!;
+      expect(JSON.parse(init.body as string).generationConfig.thinkingConfig).toEqual({
+        thinkingLevel: level,
+      });
+      now += 10_000;
+    }
+    expect(fakeFetch).toHaveBeenCalledTimes(4);
+  });
+
+  it('保留部署者的自定义模型及其原有请求格式', async () => {
+    const fakeFetch = vi.fn<typeof fetch>(geminiReply);
+    const { url } = await setup({
+      geminiKey: 'test-key',
+      geminiModel: 'custom-model',
+      fetch: fakeFetch,
+    });
+    const host = await client(url);
+    const { session } = await create(host);
+    expect(await (await fetch(`${url}/api/status`)).json()).toEqual({
+      aiConfigured: true,
+      aiModel: 'custom-model',
+    });
+    expect((await request(url, session, '线索', 'xhigh')).status).toBe(400);
+    expect(fakeFetch).not.toHaveBeenCalled();
+    expect((await request(url, session)).status).toBe(200);
+    const [modelUrl, init] = fakeFetch.mock.calls[0]!;
+    expect(modelUrl).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/models/custom-model:generateContent',
+    );
+    const config = JSON.parse(init?.body as string).generationConfig;
+    expect(config).not.toHaveProperty('thinkingConfig');
+    expect(config.maxOutputTokens).toBe(1200);
   });
 
   it('不转发上游错误、密钥或无效模型输出', async () => {

@@ -81,6 +81,13 @@ import {
   proficiencyBonus,
 } from '../../shared/rules';
 import { getInspiration, uploadChatImage, getHistory } from '../api';
+import {
+  DEFAULT_THINKING_LEVEL,
+  HYDROGEN_MODEL,
+  ThinkingLevelSchema,
+  type InspirationStatus,
+  type ThinkingLevel,
+} from '../../shared/inspiration';
 import { validateCreation } from '../../shared/creation';
 import { getDndEdition } from '../../shared/dnd-edition';
 import { passivePerception } from '../../shared/rules';
@@ -110,7 +117,7 @@ interface Props {
   room: Room;
   session: Session;
   connected: boolean;
-  aiConfigured: boolean;
+  inspirationStatus: InspirationStatus | null;
   library: Character[];
   onAction: (action: RoomAction) => Promise<void>;
   onEdit: (card: Character | null) => void;
@@ -122,7 +129,7 @@ export function RoomView({
   room,
   session,
   connected,
-  aiConfigured,
+  inspirationStatus,
   library,
   onAction,
   onEdit,
@@ -850,9 +857,8 @@ export function RoomView({
       {showInspiration && isHost && (
         <InspirationWindow
           session={session}
-          configured={aiConfigured}
+          status={inspirationStatus}
           onClose={() => setShowInspiration(false)}
-          room={room}
           notify={notify}
         />
       )}
@@ -2169,19 +2175,33 @@ function HostTools({
     </Modal>
   );
 }
+const thinkingLevelStorageKey = 'interlude-inspiration-thinking-level';
+const thinkingLevelLabels: Record<ThinkingLevel, string> = {
+  low: '低（快速回应）',
+  medium: '中',
+  high: '高（默认）',
+  xhigh: '极高（耗时较长）',
+};
+
 function InspirationWindow({
   session,
-  configured,
+  status,
   onClose,
-  room,
   notify,
 }: {
   session: Session;
-  configured: boolean;
+  status: InspirationStatus | null;
   onClose: () => void;
-  room: Room;
   notify: Props['notify'];
 }) {
+  const configured = status?.aiConfigured;
+  const isHydrogen = status?.aiModel === HYDROGEN_MODEL;
+  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>(() => {
+    const stored = ThinkingLevelSchema.safeParse(
+      readStored<unknown>(thinkingLevelStorageKey, null),
+    );
+    return stored.success ? stored.data : DEFAULT_THINKING_LEVEL;
+  });
   const [prompt, setPrompt] = useState('');
   const [result, setResult] = useState<Inspiration | null>(null);
   const [busy, setBusy] = useState(false);
@@ -2191,7 +2211,9 @@ function InspirationWindow({
     setBusy(true);
     setError('');
     try {
-      setResult(await getInspiration(session, prompt.trim()));
+      setResult(
+        await getInspiration(session, prompt.trim(), isHydrogen ? thinkingLevel : undefined),
+      );
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -2209,7 +2231,10 @@ function InspirationWindow({
         <span className="inspiration-orb">
           <Sparkles size={28} strokeWidth={1.1} />
         </span>
-        <p>根据当前场景与最近的公开叙事生成剧情建议和示例。</p>
+        <p>
+          {isHydrogen ? 'Gemini 4 Hydrogen' : status?.aiModel || 'Gemini'}{' '}
+          根据当前场景与最近的公开叙事生成剧情建议和示例。
+        </p>
       </div>
       <form onSubmit={generate}>
         <label className="field">
@@ -2223,6 +2248,26 @@ function InspirationWindow({
             required
           />
         </label>
+        {isHydrogen && (
+          <label className="field">
+            推理强度
+            <select
+              value={thinkingLevel}
+              disabled={busy}
+              onChange={(e) => {
+                const level = e.currentTarget.value as ThinkingLevel;
+                setThinkingLevel(level);
+                writeStored(thinkingLevelStorageKey, level);
+              }}
+            >
+              {ThinkingLevelSchema.options.map((level) => (
+                <option key={level} value={level}>
+                  {thinkingLevelLabels[level]}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         {!configured && (
           <div className="ai-status">
             <Sparkles size={16} />

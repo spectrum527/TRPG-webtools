@@ -82,19 +82,21 @@ npm start         # 启动单端口生产服务
 
 ## Gemini 灵感助手
 
-在 `.env` 中配置密钥与模型 ID 并重启服务后，主持人可在局内使用灵感生成窗口。
+在服务端的 `.env` 中配置密钥并重启服务，默认模型为 Gemini 4 Hydrogen。升级已有部署时，若 `GEMINI_MODEL` 仍指定旧模型，可删除该项或改为下方的值。
 
 ```dotenv
 GEMINI_API_KEY=你的服务端密钥
-GEMINI_MODEL=gemini-3.8-flash
+GEMINI_MODEL=gemini-4-hydrogen
 ```
+
+在房间内演绎时，主持人打开「灵感小窗」，可在生成前选择低、中、高（默认）或极高推理强度。临场需要一句旁白时可选低，需要梳理多条线索时可选极高。较高档位通常耗时更长，也会消耗更多 token。选择保存在当前浏览器，下次打开会沿用。部署者通过 `GEMINI_MODEL` 指定其他模型时，小窗使用该模型自身的默认推理设置。
 
 仅当主持人点击生成时才会调用 Gemini API，请求内容包含当前公开场景、角色姓名与职业，以及最近 12 条公开文字消息和主持人的提问（不发送图片、暗骰结果或会话凭证）。生成结果仅显示在主持人端，两次请求至少间隔 10 秒。
 
 ## 持久化与部署
 
 - 房间状态保存在 `DATA_DIR/rooms.json`（默认最多保留 200 个房间，全员离线且连续 7 天无活动的房间会自动清理）。直接关闭网页仍保留座位，点击「离开房间」才会释放座位。
-- 使用 Docker 部署时，执行 `cp .env.example .env`、配置 `ALLOWED_ORIGINS` 后运行 `docker compose up -d --build`。Compose 默认监听宿主机 `127.0.0.1:3001`，前置 Nginx 或 OpenResty 反向代理需开启 WebSocket Upgrade，并将 `proxy_read_timeout` 设为不少于 75 秒。
+- 使用 Docker 部署时，执行 `cp .env.example .env`、配置 `ALLOWED_ORIGINS` 后运行 `docker compose up -d --build`。Compose 默认监听宿主机 `127.0.0.1:3001`，前置 Nginx 或 OpenResty 反向代理需开启 WebSocket Upgrade，并将 `proxy_read_timeout` 设为不少于 75 秒。启用灵感小窗时，为 `/api/inspiration` 留出至少 125 秒。
 
 ## 浏览器验收
 

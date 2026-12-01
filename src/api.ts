@@ -1,5 +1,10 @@
 import { writeStored } from './storage';
 import { io } from 'socket.io-client';
+import {
+  INSPIRATION_TIMEOUT_MS,
+  type InspirationStatus,
+  type ThinkingLevel,
+} from '../shared/inspiration';
 import type {
   Ack,
   CreateRoomInput,
@@ -57,7 +62,7 @@ export async function act(action: RoomAction): Promise<void> {
 async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(url, { ...init, signal: AbortSignal.timeout(25_000) });
+    response = await fetch(url, { ...init, signal: init?.signal ?? AbortSignal.timeout(25_000) });
   } catch {
     throw new Error('请求失败或超时，请检查网络后重试');
   }
@@ -65,12 +70,18 @@ async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
   if (!response.ok || !body) throw new Error(body?.error ?? '服务暂时不可用，请稍后重试');
   return body;
 }
-export const getStatus = () => jsonRequest<{ aiConfigured: boolean }>('/api/status');
-export const getInspiration = (session: Session, prompt: string) =>
+export const getStatus = () => jsonRequest<InspirationStatus>('/api/status');
+export const getInspiration = (session: Session, prompt: string, thinkingLevel?: ThinkingLevel) =>
   jsonRequest<Inspiration>('/api/inspiration', {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${session.token}` },
-    body: JSON.stringify({ roomCode: session.roomCode, memberId: session.memberId, prompt }),
+    signal: AbortSignal.timeout(INSPIRATION_TIMEOUT_MS + 5_000),
+    body: JSON.stringify({
+      roomCode: session.roomCode,
+      memberId: session.memberId,
+      prompt,
+      thinkingLevel,
+    }),
   });
 
 export async function uploadChatImage(

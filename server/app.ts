@@ -41,6 +41,13 @@ import {
   cocWeaponArmorReduction,
 } from '../shared/coc-equipment.ts';
 import { IMAGE_MIMES, MAX_IMAGE_BYTES } from '../shared/media.ts';
+import {
+  DEFAULT_THINKING_LEVEL,
+  HYDROGEN_MODEL,
+  INSPIRATION_TIMEOUT_MS,
+  ThinkingLevelSchema,
+  type InspirationStatus,
+} from '../shared/inspiration.ts';
 import { decodeImage, imagePath, saveImage } from './images.ts';
 import express from 'express';
 import { ipKeyGenerator, MemoryStore, rateLimit } from 'express-rate-limit';
@@ -442,7 +449,8 @@ export function createAppServer(options: ServerOptions = {}) {
   const ttl = options.roomTtlMs ?? 7 * 24 * 60 * 60 * 1000;
   const maxRooms = options.maxRooms ?? 200;
   const geminiKey = options.geminiKey ?? process.env.GEMINI_API_KEY ?? '';
-  const geminiModel = options.geminiModel ?? process.env.GEMINI_MODEL ?? 'gemini-3.8-flash';
+  const geminiModel = (options.geminiModel ?? process.env.GEMINI_MODEL)?.trim() || HYDROGEN_MODEL;
+  const isHydrogen = geminiModel === HYDROGEN_MODEL;
   const allowedOrigins =
     options.allowedOrigins ??
     (process.env.ALLOWED_ORIGINS ?? '')
@@ -3459,7 +3467,10 @@ export function createAppServer(options: ServerOptions = {}) {
 
   app.get('/api/health', (_request, response) => response.json({ ok: true }));
   app.get('/api/status', (_request, response) =>
-    response.json({ aiConfigured: Boolean(geminiKey) }),
+    response.json({
+      aiConfigured: Boolean(geminiKey),
+      aiModel: geminiModel,
+    } satisfies InspirationStatus),
   );
   app.post(
     '/api/inspiration',
@@ -3473,6 +3484,7 @@ export function createAppServer(options: ServerOptions = {}) {
               roomCode: codeSchema,
               memberId: id,
               prompt: z.string().trim().min(1).max(1500),
+              thinkingLevel: ThinkingLevelSchema.optional(),
             })
             .strict(),
           request.body,
@@ -3489,6 +3501,10 @@ export function createAppServer(options: ServerOptions = {}) {
           return void response
             .status(503)
             .json({ error: '灵感助手尚未配置，请联系部署者设置 Gemini API 密钥' });
+        if (input.thinkingLevel && !isHydrogen)
+          return void response
+            .status(400)
+            .json({ error: '灵感小窗仅在使用 Gemini 4 Hydrogen 时支持设置推理强度' });
         const rateKey = `${entry.room.code}:${member.id}`;
         if (now() - (aiLast.get(rateKey) ?? -Infinity) < 10_000)
           return void response.status(429).json({ error: '请等待 10 秒后再请求灵感' });
@@ -3511,7 +3527,7 @@ export function createAppServer(options: ServerOptions = {}) {
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent`,
           {
             method: 'POST',
-            signal: AbortSignal.timeout(20_000),
+            signal: AbortSignal.timeout(INSPIRATION_TIMEOUT_MS),
             headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey },
             body: JSON.stringify({
               systemInstruction: {
@@ -3535,7 +3551,14 @@ export function createAppServer(options: ServerOptions = {}) {
                   required: ['suggestion', 'example'],
                   additionalProperties: false,
                 },
-                maxOutputTokens: 1200,
+                // Hydrogen counts reasoning towards the output limit, even for short suggestions.
+                ...(isHydrogen
+                  ? {
+                      thinkingConfig: {
+                        thinkingLevel: input.thinkingLevel ?? DEFAULT_THINKING_LEVEL,
+                      },
+                    }
+                  : { maxOutputTokens: 1200 }),
               },
             }),
           },
@@ -3552,7 +3575,12 @@ export function createAppServer(options: ServerOptions = {}) {
                     content: z
                       .object({
                         parts: z
-                          .array(z.object({ text: z.string().max(20000).optional() }).passthrough())
+                          .array(
+                            z.object({
+                              text: z.string().max(20000).optional(),
+                              thought: z.boolean().optional(),
+                            }),
+                          )
                           .max(20),
                       })
                       .passthrough(),
@@ -3565,7 +3593,8 @@ export function createAppServer(options: ServerOptions = {}) {
           .passthrough();
         const checked = upstreamSchema.safeParse(body);
         requireCondition(checked.success, '灵感服务返回了无法解析的内容，请稍后重试');
-        const answerText = checked.data.candidates[0]!.content.parts.map((part) => part.text ?? '')
+        const answerText = checked.data.candidates[0]!.content.parts.filter((part) => !part.thought)
+          .map((part) => part.text ?? '')
           .join('')
           .trim();
         let answer: unknown;
