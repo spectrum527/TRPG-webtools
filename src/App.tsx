@@ -20,6 +20,7 @@ import type {
   Session,
 } from '../shared/types';
 import { act, createRoom, getStatus, joinRoom, resumeRoom, restoreArchive, socket } from './api';
+import type { InspirationStatus } from '../shared/inspiration';
 import { getLibrary, getSession, readStored, saveToLibrary, writeStored } from './storage';
 import { Logo, ThemeToggle, Toast, Spinner } from './components/ui';
 import { Gateway, Library, RuleSelection, RulesModal } from './components/Lobby';
@@ -54,7 +55,7 @@ export default function App() {
   const sessionRef = useRef(session);
   const [connected, setConnected] = useState(false);
   const [recovering, setRecovering] = useState(!!session);
-  const [aiConfigured, setAiConfigured] = useState(false);
+  const [inspirationStatus, setInspirationStatus] = useState<InspirationStatus | null>(null);
   const [editor, setEditor] = useState<{
     rule: RuleId;
     dndEdition?: DndEdition;
@@ -123,7 +124,7 @@ export default function App() {
     socket.on('connect_error', onError);
     socket.connect();
     void getStatus()
-      .then((status) => setAiConfigured(status.aiConfigured))
+      .then(setInspirationStatus)
       .catch(() => {});
     return () => {
       socket.off('connect', onConnect);
@@ -347,7 +348,7 @@ export default function App() {
               room={room}
               session={session}
               connected={connected}
-              aiConfigured={aiConfigured}
+              inspirationStatus={inspirationStatus}
               library={library}
               onAction={action}
               onEdit={(card) =>

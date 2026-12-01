@@ -52,7 +52,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Compose binds to `127.0.0.1:3001` on the host and stores data in the `room-data` and `image-data` volumes. For public access, place Nginx or OpenResty in front with HTTPS. Enable WebSocket Upgrade on the reverse proxy, set `proxy_read_timeout` to at least 75 seconds, and set the request body limit to at least 12 MiB (`client_max_body_size 12m`).
+Compose binds to `127.0.0.1:3001` on the host and stores data in the `room-data` and `image-data` volumes. For public access, place Nginx or OpenResty in front with HTTPS. Enable WebSocket Upgrade on the reverse proxy, set `proxy_read_timeout` to at least 75 seconds (125 seconds for `/api/inspiration` when enabled), and set the request body limit to at least 12 MiB (`client_max_body_size 12m`).
 
 ### Environment variables
 
@@ -63,7 +63,7 @@ Compose binds to `127.0.0.1:3001` on the host and stores data in the `room-data`
 | `IMAGE_DIR`                       | Image directory when running directly. Defaults to `DATA_DIR/images`                                                                  |
 | `IMAGE_STORAGE_PATH`              | Compose only. Host directory mounted for images; leave blank to use the `image-data` volume. Must be writable by container UID 1000   |
 | `ALLOWED_ORIGINS`                 | Allowed site origins in full (including `https://`), separated by commas                                                              |
-| `GEMINI_API_KEY` / `GEMINI_MODEL` | Optional. Enables the host inspiration window when configured. Set `GEMINI_MODEL` to a model ID available to your account             |
+| `GEMINI_API_KEY` / `GEMINI_MODEL` | Set a key to enable host inspiration. The default model, `gemini-4-hydrogen`, offers low, medium, high (default), and extra-high reasoning. Set `GEMINI_MODEL` to override the model. |
 
 ## Data and storage
 

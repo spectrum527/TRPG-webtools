@@ -52,7 +52,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Compose 默认只监听宿主机的 `127.0.0.1:3001`，数据保存在 `room-data` 和 `image-data` 两个卷中。公网访问需在前端配置 Nginx 或 OpenResty 反向代理并启用 HTTPS。反向代理需开启 WebSocket Upgrade，将 `proxy_read_timeout` 设为不少于 75 秒，并将请求体上限设为不少于 12 MiB（如 `client_max_body_size 12m`）。
+Compose 默认只监听宿主机的 `127.0.0.1:3001`，数据保存在 `room-data` 和 `image-data` 两个卷中。公网访问需在前端配置 Nginx 或 OpenResty 反向代理并启用 HTTPS。反向代理需开启 WebSocket Upgrade，将 `proxy_read_timeout` 设为不少于 75 秒（启用灵感小窗时，`/api/inspiration` 至少 125 秒），并将请求体上限设为不少于 12 MiB（如 `client_max_body_size 12m`）。
 
 ### 环境变量
 
@@ -63,7 +63,7 @@ Compose 默认只监听宿主机的 `127.0.0.1:3001`，数据保存在 `room-dat
 | `IMAGE_DIR`                       | 直接运行时的图片目录，默认 `DATA_DIR/images`                                                           |
 | `IMAGE_STORAGE_PATH`              | 仅 Compose 使用，指定宿主机图片目录；留空则使用 `image-data` 卷。自定义目录需允许容器 UID 1000 读写    |
 | `ALLOWED_ORIGINS`                 | 允许访问的完整站点地址（含 `https://`），多个地址用英文逗号隔开                                        |
-| `GEMINI_API_KEY` / `GEMINI_MODEL` | 可选。配置密钥后启用主持人灵感生成窗口，留空则关闭。需将 `GEMINI_MODEL` 改为当前账号可用的模型 ID      |
+| `GEMINI_API_KEY` / `GEMINI_MODEL` | 配置密钥后启用主持人灵感小窗。默认模型为 `gemini-4-hydrogen`，支持低、中、高（默认）、极高四档推理强度。可用 `GEMINI_MODEL` 覆盖模型 |
 
 ## 数据与存储
 
