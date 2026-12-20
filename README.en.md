@@ -122,6 +122,6 @@ Vibe Coding was used during development, and ChatGPT contributed to the implemen
 
 ## License
 
-Code is released under the [MIT License](LICENSE), © 2026 Alex Xiao.
+Code is released under the [GNU GPL v3.0 (GPL-3.0-only)](LICENSE), © 2026 Alex Xiao.
 
 The repository does not bundle complete rulebooks or an official monster database. Attribution for referenced rules material is in [docs/RULES.md](docs/RULES.md). The interface uses Lucide icons and the DM Sans and Libre Caslon Display fonts.

@@ -122,6 +122,6 @@ docs/      使用文档与规则说明，导入模板与 README 图片
 
 ## 许可
 
-代码采用 [MIT License](LICENSE)，© 2026 Alex Xiao。
+代码采用 [GNU GPL v3.0 (GPL-3.0-only)](LICENSE)，© 2026 Alex Xiao。
 
 项目未内置完整规则书或官方怪物数据库，所引用规则材料的版权归属见[规则文档](docs/RULES.md)。界面使用 Lucide 图标，字体使用 DM Sans 与 Libre Caslon Display。
