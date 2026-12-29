@@ -91,6 +91,13 @@
 .suffix-extra small[role='alert'] {
   color: var(--danger);
 }
+.specialty-refund {
+  display: block;
+  margin: 4px 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--danger);
+}
 .equipment-browser-filters {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 140px 140px;

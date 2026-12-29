@@ -21,7 +21,7 @@ import {
   type CocOccupationAttribute,
   type CocSkillFamily,
 } from '../../shared/coc-career';
-import { updateCocCareer } from '../../shared/creation';
+import { updateCocCareer, type CocCareerChange } from '../../shared/creation';
 import type { Character } from '../../shared/types';
 import { downloadFile } from '../storage';
 import { AutoValueField } from './AutoValueField';
@@ -93,6 +93,38 @@ function mergeSkills(existing: CocCustomSkill[], imported: CocCustomSkill[]): Co
   return [...skills.values()];
 }
 
+function returnedPoints(change: CocCareerChange) {
+  return [
+    change.returnedOccupation ? `职业点 ${change.returnedOccupation} 点` : '',
+    change.returnedPersonal ? `兴趣点 ${change.returnedPersonal} 点` : '',
+  ]
+    .filter(Boolean)
+    .join('、');
+}
+
+/** Some occupations replace generic skills with fixed specialties when enabled. */
+export function CocSpecializationNotice({ card }: { card: Character }) {
+  const career = card.cocCareer ?? DEFAULT_COC_CAREER;
+  if (career.specializationsEnabled) return null;
+  try {
+    const refund = returnedPoints(
+      updateCocCareer(card, { ...career, specializationsEnabled: true }),
+    );
+    return (
+      <>
+        保存后将启用技能专长。
+        {refund && (
+          <span className="specialty-refund" role="status">
+            职业技能范围会变化，将退回{refund}，请重新分配。
+          </span>
+        )}
+      </>
+    );
+  } catch (cause) {
+    return <span role="alert">{(cause as Error).message}</span>;
+  }
+}
+
 export function CocCareerEditor({
   card,
   onChange,
@@ -131,14 +163,11 @@ export function CocCareerEditor({
       const result = updateCocCareer(card, next, occupationName);
       onChange({ ...result.card, updatedAt: new Date().toISOString() });
       setError('');
-      const returned = [
-        result.returnedOccupation > 0 ? `职业点 ${result.returnedOccupation} 点` : '',
-        result.returnedPersonal > 0 ? `兴趣点 ${result.returnedPersonal} 点` : '',
-      ].filter(Boolean);
+      const returned = returnedPoints(result);
       setNotice(
         [
           message,
-          returned.length ? `已退回${returned.join('、')}。` : '',
+          returned ? `已退回${returned}。` : '',
           result.removedAdjustments
             ? `已移除失效技能的 ${result.removedAdjustments} 条局内修正。`
             : '',
@@ -763,9 +792,11 @@ export function CocCareerEditor({
                 </select>
                 {skill.family && (
                   <small>
-                    {career.specializationsEnabled
-                      ? '关闭技能专长时，这项技能会隐藏，投入的点数会退回。'
-                      : '保存后将自动启用技能专长。'}
+                    {career.specializationsEnabled ? (
+                      '关闭技能专长时，这项技能会隐藏，投入的点数会退回。'
+                    ) : (
+                      <CocSpecializationNotice card={card} />
+                    )}
                   </small>
                 )}
               </label>

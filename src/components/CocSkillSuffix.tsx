@@ -12,6 +12,7 @@ import {
 } from '../../shared/coc-career';
 import { addCocSpecialty } from '../../shared/creation';
 import type { Character } from '../../shared/types';
+import { CocSpecializationNotice } from './CocCareerEditor';
 
 // Extra rows use the same portable custom skill format as the career editor.
 // Leave a free-form custom name alone unless it uses the full category prefix.
@@ -197,7 +198,7 @@ export function CocSkillSuffix({
           ) : (
             !existing && (
               <small>
-                {career.specializationsEnabled ? '' : '同时启用技能专长。'}
+                <CocSpecializationNotice card={card} />
                 新增项单独计点，可在「自定义技能」中移除。
               </small>
             )
