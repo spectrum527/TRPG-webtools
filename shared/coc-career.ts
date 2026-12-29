@@ -38,6 +38,7 @@ export const COC_OCCUPATION_ATTRIBUTES = [
 ] as const;
 export type CocOccupationAttribute = (typeof COC_OCCUPATION_ATTRIBUTES)[number];
 export const COC_CUSTOM_SKILL_LIMIT = 12;
+export const COC_SKILL_SUFFIX_LIMIT = 24;
 
 export const CocSkillKeySchema = z
   .string()
@@ -58,6 +59,9 @@ const nameSchema = z
     (name) => !/[<>\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(name),
     '名称包含不支持的字符',
   );
+export const CocSkillSuffixSchema = nameSchema.pipe(
+  z.string().max(COC_SKILL_SUFFIX_LIMIT, `技能后缀最多 ${COC_SKILL_SUFFIX_LIMIT} 个字符`),
+);
 
 export const CocCustomOccupationSchema = z
   .object({
@@ -102,6 +106,7 @@ export const CocCareerSchema = z
     branchesEnabled: z.boolean(),
     specializationsEnabled: z.boolean(),
     occupationId: z.string().max(40).optional(),
+    skillSuffixes: z.record(CocSkillKeySchema, CocSkillSuffixSchema).optional(),
     skillBases: z
       .record(
         CocSkillKeySchema,
@@ -400,14 +405,42 @@ export const COC_SPECIALIZATIONS = [
 ];
 export const COC_SKILL_CATALOG = [...baseDefinitions, ...newSpecializations];
 
+// The sheet's free text is part of the display name. It never replaces a skill key.
+const suffixableSkills = new Map(
+  COC_SKILL_CATALOG.filter(
+    ({ key, family }) =>
+      key === 'lore' || key === 'artCraft' || family === 'lore' || family === 'artCraft',
+  ).map((skill) => [skill.key, skill]),
+);
+
+export function cocSuffixSource(key: string) {
+  return suffixableSkills.get(key);
+}
+
+export function cocSuffixedLabel(prefix: string, suffix: string) {
+  return `${prefix}（${suffix.trim()}）`;
+}
+
 type CocCareerCard = Pick<Character, 'rule' | 'occupation' | 'cocCareer'>;
+
+export function cocSkillCatalogForCard(career?: CocCareer, all = false): CocSkillDefinition[] {
+  const catalog = all || career?.specializationsEnabled ? COC_SKILL_CATALOG : baseDefinitions;
+  const suffixes = career?.skillSuffixes;
+  if (!suffixes) return catalog;
+  return catalog.map((skill) => {
+    const suffix = suffixes[skill.key];
+    return suffix && suffixableSkills.has(skill.key)
+      ? { ...skill, label: cocSuffixedLabel(skill.label, suffix) }
+      : skill;
+  });
+}
 
 export function cocSkillDefinitions(card?: CocCareerCard): CocSkillDefinition[] {
   const career = card?.rule === 'coc' ? card.cocCareer : undefined;
   const custom = (career?.customSkills ?? [])
     .filter((skill) => !skill.family || career?.specializationsEnabled)
     .map((skill) => ({ ...skill, source: 'custom' as const }));
-  return [...(career?.specializationsEnabled ? COC_SKILL_CATALOG : baseDefinitions), ...custom];
+  return [...cocSkillCatalogForCard(career), ...custom];
 }
 
 const keys = (value: string) => value.split(' ');
@@ -1346,6 +1379,18 @@ function validateCareerDefinition(career: CocCareer, ctx: z.RefinementCtx): void
     ctx.addIssue({ code: 'custom', path: ['branchId'], message: '未知的职业分支' });
   const keys = new Set(COC_SKILL_CATALOG.map((skill) => skill.key));
   const labels = new Set(presetSkillLabels);
+  for (const [key, suffix] of Object.entries(career.skillSuffixes ?? {})) {
+    const skill = cocSuffixSource(key);
+    if (!skill) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['skillSuffixes', key],
+        message: '仅可为学问和艺术／手艺填写后缀',
+      });
+      continue;
+    }
+    labels.add(normalizeLabel(cocSuffixedLabel(skill.label, suffix)));
+  }
   career.customSkills.forEach((skill, i) => {
     if (keys.has(skill.key))
       ctx.addIssue({

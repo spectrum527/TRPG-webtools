@@ -82,6 +82,8 @@ jobs:
         run: python tests/e2e.py --url http://127.0.0.1:3001
       - name: Allocation, host review and scenario constraints
         run: python tests/e2e_review.py --url http://127.0.0.1:3001
+      - name: Custom specialties, attribute resets and character identity
+        run: python tests/e2e_card_feedback.py --url http://127.0.0.1:3001
       - name: Personal libraries, source imports and responsive tools
         run: python tests/e2e_toolkit.py --url http://127.0.0.1:3001
       - name: D&D stat blocks and both encounter systems

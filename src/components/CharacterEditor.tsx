@@ -13,6 +13,7 @@ import {
   Download,
   Upload,
   RefreshCw,
+  RotateCcw,
   Sparkles,
   Plus,
   Trash2,
@@ -28,6 +29,7 @@ import {
 import type { Character, RuleId } from '../../shared/types';
 import {
   createCharacter,
+  applyManualAttributes,
   rerollAttributes,
   reduceCocAttributes,
   deriveCharacter,
@@ -144,22 +146,25 @@ export function CharacterEditor({
   const [rollCount, setRollCount] = useState(draft.rolled ? 1 : 0);
   const [rollError, setRollError] = useState(draft.error);
   const [attributeNotice, setAttributeNotice] = useState('');
-  const [manualDraft, setManualDraft] = useState(!!draft.error);
+  const [attributeDraft, setAttributeDraft] = useState<Character['attributes'] | null>(null);
+  const [unrolled, setUnrolled] = useState(!!draft.error);
   const [rolled, setRolled] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const attrs = dnd ? DND_ATTRIBUTES : COC_ATTRIBUTES;
+  const attributes = attributeDraft ?? card.attributes;
+  const missingAttributes = attrs.filter(({ key }) => !attributes[key]).length;
   const hostTotalRange = policy?.ranges.find(({ field }) => field === 'attributeTotal');
-  const attributeTotal = dnd ? 0 : cocAttributeTotal(card.attributes);
+  const attributeTotal = dnd ? 0 : cocAttributeTotal(attributes);
   const effectiveCap = cocLimits ? cocAttributeCap(cocLimits) : undefined;
   const overCap = effectiveCap !== undefined && attributeTotal > effectiveCap;
   const reduction = useMemo(() => {
-    if (!overCap || !cocLimits) return null;
+    if (attributeDraft || !overCap || !cocLimits) return null;
     try {
       return { attributes: scaleCocAttributes(card.attributes, cocLimits), error: '' };
     } catch (error) {
       return { attributes: null, error: (error as Error).message };
     }
-  }, [overCap, cocLimits, card.attributes]);
+  }, [attributeDraft, overCap, cocLimits, card.attributes]);
   const changeRollLimit = (next: RollLimitPreference) => {
     if (hostTotalRange) return;
     setRollLimit(next);
@@ -209,17 +214,36 @@ export function CharacterEditor({
   };
   const setAttribute = (key: string, value: number) => {
     setAttributeNotice('');
+    const score = Math.max(1, Math.min(dnd ? 30 : 100, Math.trunc(value) || 1));
+    if (attributeDraft) {
+      setAttributeDraft({ ...attributeDraft, [key]: value ? score : 0 });
+      return;
+    }
     setCard((c) =>
       deriveCharacter(
         syncAllocation({
           ...c,
-          attributes: {
-            ...c.attributes,
-            [key]: Math.max(1, Math.min(dnd ? 30 : 100, Math.trunc(value) || 1)),
-          },
+          attributes: { ...c.attributes, [key]: score },
         }),
       ),
     );
+  };
+  const resetAttributes = () => {
+    setAttributeDraft(attributeDraft ? null : dnd ? {} : { luck: card.attributes.luck });
+    setAttributeNotice('');
+    setRollError('');
+  };
+  const applyAttributes = () => {
+    if (!attributeDraft) return;
+    try {
+      setCard(applyManualAttributes(card, attributeDraft));
+      setAttributeDraft(null);
+      setUnrolled(false);
+      setRollError('');
+      setAttributeNotice(dnd ? '' : '已应用手填属性，请复核职业点和兴趣点分配。');
+    } catch (error) {
+      setRollError((error as Error).message);
+    }
   };
   const reduceAttributes = () => {
     if (!cocLimits) return;
@@ -227,7 +251,7 @@ export function CharacterEditor({
       const next = reduceCocAttributes(card, cocLimits);
       setCard(next);
       setRollError('');
-      setManualDraft(false);
+      setUnrolled(false);
       setAttributeNotice(
         `已按比例降低：${attributeTotal} → ${cocAttributeTotal(next.attributes)}。基础技能与资源上限已同步，请复核职业点和兴趣点分配。`,
       );
@@ -239,9 +263,10 @@ export function CharacterEditor({
     try {
       const next = rerollAttributes(card, undefined, cocLimits);
       setCard(next);
+      setAttributeDraft(null);
       setRollError('');
       setAttributeNotice('');
-      setManualDraft(false);
+      setUnrolled(false);
       setRollCount((v) => v + 1);
       setRolled(true);
       setTimeout(() => setRolled(false), 450);
@@ -267,7 +292,11 @@ export function CharacterEditor({
       setErrors(invalid);
       if (invalid.length) {
         setSection(
-          invalid.some((error) => error.startsWith('装备联动')) ? 'equipment' : 'identity',
+          invalid.some((error) => error.startsWith('装备联动'))
+            ? 'equipment'
+            : invalid.some((error) => error.startsWith('职业与专长'))
+              ? 'skills'
+              : 'identity',
         );
         return;
       }
@@ -295,11 +324,12 @@ export function CharacterEditor({
     try {
       if (file.size > 1024 * 1024) throw new Error('角色卡文件不能超过 1 MiB。');
       setCard(parseCharacter(await file.text(), rule, dnd ? edition : undefined));
+      setAttributeDraft(null);
       setRollCount(0);
       setRollError('');
       setAttributeNotice('');
       setOccupationNotice('');
-      setManualDraft(false);
+      setUnrolled(false);
       setErrors([]);
     } catch (e) {
       setErrors([(e as Error).message]);
@@ -338,17 +368,39 @@ export function CharacterEditor({
             <button className="text-button" onClick={() => fileRef.current?.click()}>
               <Upload size={15} /> 导入
             </button>
-            <button className="text-button" onClick={() => exportFile('json')}>
+            <button
+              className="text-button"
+              disabled={!!attributeDraft}
+              onClick={() => exportFile('json')}
+            >
               <Download size={15} /> JSON
             </button>
-            <button className="text-button" onClick={() => exportFile('md')}>
+            <button
+              className="text-button"
+              disabled={!!attributeDraft}
+              onClick={() => exportFile('md')}
+            >
               Markdown
             </button>
           </div>
-          <button className="button primary" onClick={() => void save()} disabled={busy}>
-            {busy ? <Spinner /> : <Check size={17} />}
-            {busy ? '正在保存…' : inRoom ? '保存并提交审核' : '保存角色卡'}
-          </button>
+          {attributeDraft && section === 'attributes' ? (
+            <button
+              className="button primary"
+              disabled={!!missingAttributes}
+              onClick={applyAttributes}
+            >
+              <Check size={17} /> 应用属性
+            </button>
+          ) : (
+            <button
+              className="button primary"
+              onClick={() => void save()}
+              disabled={busy || !!attributeDraft}
+            >
+              {busy ? <Spinner /> : <Check size={17} />}
+              {busy ? '正在保存…' : inRoom ? '保存并提交审核' : '保存角色卡'}
+            </button>
+          )}
         </>
       }
     >
@@ -359,7 +411,10 @@ export function CharacterEditor({
             <span>{card.name.slice(0, 1) || '?'}</span>
           </div>
           <h3>{card.name || '未命名的角色'}</h3>
-          <p>{card.occupation || '未选择职业'}</p>
+          <p>
+            {card.gender && `${card.gender} · `}
+            {card.occupation || '未选择职业'}
+          </p>
           <span className="pill">
             {dnd
               ? `Lv.${card.level} · 熟练 +${proficiencyBonus(card.level)}`
@@ -426,6 +481,14 @@ export function CharacterEditor({
               </button>
             ))}
           </div>
+          {attributeDraft && section !== 'attributes' && (
+            <div className="editor-action-notice">
+              <span>手填属性尚未应用，当前仍使用原值。</span>
+              <button className="text-button" onClick={() => setSection('attributes')}>
+                返回填写
+              </button>
+            </div>
+          )}
           {errors.length > 0 && (
             <div className="inline-error" role="alert">
               {errors.map((err, i) => (
@@ -533,7 +596,22 @@ export function CharacterEditor({
                     </label>
                   </>
                 )}
-                <label className="field span-two">
+                <label className="field">
+                  性别
+                  <select
+                    aria-label="性别"
+                    value={card.gender ?? ''}
+                    onChange={(e) =>
+                      patch({ gender: (e.target.value || undefined) as Character['gender'] })
+                    }
+                  >
+                    <option value="">未填写</option>
+                    <option>男</option>
+                    <option>女</option>
+                    <option>其他</option>
+                  </select>
+                </label>
+                <label className="field">
                   {dnd ? '背景' : '时代与生活背景'}
                   <input
                     value={card.background}
@@ -592,18 +670,35 @@ export function CharacterEditor({
                   <span className="mini-label">ATTRIBUTES & STATUS · {headingEdition}</span>
                   <h3>属性与状态</h3>
                   <p>
-                    {dnd
-                      ? '4D6 去掉最低骰 · 属性加值可直接修改'
-                      : '属性按 CoC 7 生成；年龄修正在下方单独应用'}
+                    {attributeDraft ? (
+                      <span role="status">
+                        {missingAttributes
+                          ? `还需填写 ${missingAttributes} 项属性。`
+                          : '已填齐，请点击「应用属性」。'}
+                        {dnd
+                          ? '保留熟练项、生命与护甲。'
+                          : '保留幸运和技能投入，应用后更新资源上限。'}
+                        {card.cocInvestigator?.age?.applied && '原年龄修正将清除，需重新应用。'}
+                      </span>
+                    ) : dnd ? (
+                      '4D6 去掉最低骰 · 属性加值可直接修改'
+                    ) : (
+                      '属性按 CoC 7 生成，年龄修正在下方单独应用。'
+                    )}
                   </p>
                 </div>
-                <button
-                  className="button secondary"
-                  onClick={randomize}
-                  disabled={!!rollLimitError}
-                >
-                  <RefreshCw size={15} className={rolled ? 'spin' : ''} /> 重掷全部
-                </button>
+                <div className="editor-tab-actions">
+                  <button className="button secondary compact" onClick={resetAttributes}>
+                    <RotateCcw size={15} /> {attributeDraft ? '撤销重置' : '重置属性'}
+                  </button>
+                  <button
+                    className="button secondary compact"
+                    onClick={randomize}
+                    disabled={!!rollLimitError}
+                  >
+                    <RefreshCw size={15} className={rolled ? 'spin' : ''} /> 重掷全部
+                  </button>
+                </div>
               </div>
               {!dnd && (
                 <div className="coc-attribute-cap">
@@ -710,7 +805,7 @@ export function CharacterEditor({
                       </div>
                     </div>
                   )}
-                  {hostTotalRange && attributeTotal < hostTotalRange.min && (
+                  {!missingAttributes && hostTotalRange && attributeTotal < hostTotalRange.min && (
                     <p className="coc-cap-error" role="status">
                       当前总和低于主持人下限 {hostTotalRange.min}，可重掷或手动调整。
                     </p>
@@ -720,7 +815,9 @@ export function CharacterEditor({
                       {attributeNotice}
                     </p>
                   )}
-                  {manualDraft && <p className="coc-cap-error">当前为手填底稿，尚未生成骰点。</p>}
+                  {unrolled && !attributeDraft && (
+                    <p className="coc-cap-error">当前为手填底稿，尚未生成骰点。</p>
+                  )}
                 </div>
               )}
               <div className={`attributes-grid ${rolled ? 'rerolling' : ''}`}>
@@ -733,25 +830,34 @@ export function CharacterEditor({
                     <input
                       aria-label={`${attr.label}属性`}
                       type="number"
-                      min={dnd ? 1 : 1}
-                      max={dnd ? 30 : 99}
-                      value={card.attributes[attr.key] ?? 0}
+                      min={1}
+                      max={dnd ? 30 : 100}
+                      placeholder="—"
+                      value={attributes[attr.key] || ''}
                       onChange={(e) => setAttribute(attr.key, Number(e.target.value))}
                     />
                     <em>
-                      {dnd
-                        ? `${abilityModifier(card.attributes[attr.key]) >= 0 ? '+' : ''}${abilityModifier(card.attributes[attr.key])} 调整值`
-                        : `${Math.floor(card.attributes[attr.key] / 2)} / ${Math.floor(card.attributes[attr.key] / 5)}`}
+                      {!attributes[attr.key]
+                        ? '待填写'
+                        : dnd
+                          ? `${abilityModifier(attributes[attr.key]) >= 0 ? '+' : ''}${abilityModifier(attributes[attr.key])} 调整值`
+                          : `${Math.floor(attributes[attr.key] / 2)} / ${Math.floor(attributes[attr.key] / 5)}`}
                     </em>
                   </label>
                 ))}
               </div>
-              <div className="roll-footnote">
-                <span className="field-tag random">
-                  <Sparkles size={12} /> 随机生成 · 可手动修改
-                </span>
-                <span>{rollCount > 0 ? `第 ${rollCount} 组` : '尚未重掷'} · 重掷不限次数</span>
-              </div>
+              {!attributeDraft && (
+                <div className="roll-footnote">
+                  <span className="field-tag random">
+                    <Sparkles size={12} /> 随机生成 · 可手动修改
+                  </span>
+                  <span>{rollCount > 0 ? `第 ${rollCount} 组` : '尚未重掷'} · 重掷不限次数</span>
+                </div>
+              )}
+            </div>
+          )}
+          {section === 'attributes' && !attributeDraft && (
+            <div className="editor-resources">
               <div className="section-divider" />
               {dnd && (
                 <div className="passive-perception-card">
@@ -869,7 +975,7 @@ export function CharacterEditor({
               </div>
             </div>
           )}
-          {section === 'attributes' && !dnd && (
+          {section === 'attributes' && !dnd && !attributeDraft && (
             <div className="editor-section">
               <CocDerivedFields card={card} onEdit={editInvestigator} />
               <CocAgeCorrection

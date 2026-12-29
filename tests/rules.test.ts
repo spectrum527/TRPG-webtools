@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   abilityModifier,
+  applyManualAttributes,
   COC_ATTRIBUTES,
   createCharacter,
   deriveCharacter,
@@ -278,6 +279,15 @@ describe('CoC 7 checks', () => {
 });
 
 describe('character creation and derived resources', () => {
+  it('applies a complete D&D set without resetting manually maintained resources', () => {
+    const card = { ...character(), hp: 3, maxHp: 34, ac: 17 };
+    expect(() => applyManualAttributes(card, { str: 12 })).toThrow('属性');
+    expect(() => applyManualAttributes(card, { ...card.attributes, con: 31 })).toThrow('体质');
+    const next = applyManualAttributes(card, { ...card.attributes, dex: 16, con: 10 });
+    expect(next).toMatchObject({ hp: 3, maxHp: 34, ac: 17, skills: { acrobatics: 3 } });
+    expect(card.attributes.dex).toBe(12);
+  });
+
   it('rolls six D&D attributes using 4d6 drop lowest, without filling manual identity', () => {
     const rng = sequence(...Array.from({ length: 6 }, () => [1, 2, 5, 6]).flat());
     const c = createCharacter('dnd', rng);
@@ -344,6 +354,20 @@ describe('character creation and derived resources', () => {
 });
 
 describe('portable character files', () => {
+  it.each(['coc', 'dnd'] as const)('keeps gender optional on %s cards in both formats', (rule) => {
+    const card = character(rule);
+    expect(exportCharacter(card, 'md')).not.toContain('性别');
+    expect(parseCharacter(exportCharacter(card, 'json'))).not.toHaveProperty('gender');
+    for (const gender of ['男', '女', '其他'] as const) {
+      const withGender = { ...card, gender };
+      const md = exportCharacter(withGender, 'md');
+      expect(md.split('## 可再次导入的数据')[0]).toContain(`性别：${gender}`);
+      expect(parseCharacter(md)).toEqual(withGender);
+      expect(parseCharacter(exportCharacter(withGender, 'json'))).toEqual(withGender);
+    }
+    expect(() => parseCharacter(JSON.stringify({ ...card, gender: 42 }))).toThrow('性别');
+  });
+
   it.each(['json', 'md'] as const)(
     'round-trips Unicode, newlines and Markdown punctuation in %s',
     (format) => {

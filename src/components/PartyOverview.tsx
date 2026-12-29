@@ -44,7 +44,8 @@ export function PartyOverview({
                   <div>
                     <h3>{c.name}</h3>
                     <p>
-                      {m.name} · {c.occupation}
+                      {m.name} · {c.gender && `${c.gender} · `}
+                      {c.occupation}
                       {dnd ? ` ${c.level} 级` : ''}
                     </p>
                   </div>

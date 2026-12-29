@@ -298,7 +298,11 @@ export function RoomView({
                   <span>
                     {member.role === 'host'
                       ? hostName(room.rule)
-                      : member.character?.name || '正在准备角色'}
+                      : member.character
+                        ? [member.character.name, member.character.gender]
+                            .filter(Boolean)
+                            .join(' · ')
+                        : '正在准备角色'}
                   </span>
                 </span>
                 <span className={`member-status ${member.ready ? 'ready' : ''}`}>
@@ -359,6 +363,7 @@ export function RoomView({
                   <div className={`my-character-avatar ${room.rule}`}>{card.name.slice(0, 1)}</div>
                   <h3>{card.name}</h3>
                   <p>
+                    {card.gender && `${card.gender} · `}
                     {card.occupation}
                     {room.rule === 'dnd' && ` · Lv.${card.level}`}
                   </p>
@@ -755,7 +760,10 @@ export function RoomView({
                   </span>
                   <span>
                     <b>{character.name}</b>
-                    <small>{character.occupation}</small>
+                    <small>
+                      {character.gender && `${character.gender} · `}
+                      {character.occupation}
+                    </small>
                   </span>
                   <Plus size={17} />
                 </button>
@@ -1912,8 +1920,9 @@ function MemberModal({
               <div>
                 <h3>{card.occupation}</h3>
                 <p>
-                  {card.ancestry}{' '}
-                  {card.rule === 'dnd' ? `· Lv.${card.level} · AC ${card.ac}` : `· ${card.age} 岁`}
+                  {card.gender && `${card.gender} · `}
+                  {card.ancestry && `${card.ancestry} · `}
+                  {card.rule === 'dnd' ? `Lv.${card.level} · AC ${card.ac}` : `${card.age} 岁`}
                 </p>
               </div>
               <button

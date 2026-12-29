@@ -144,6 +144,31 @@
 .editor-tab-heading > .button {
   flex-shrink: 0;
 }
+.editor-tab-actions {
+  display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+.editor-action-notice {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 14px 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--subtle);
+  color: var(--green);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.editor-action-notice > span {
+  flex: 1 1 220px;
+}
 .prep-main-tabs {
   display: flex;
   gap: 24px;

@@ -43,6 +43,7 @@ export interface Character {
   cocInvestigator?: CocInvestigator;
   cocSession?: CocSession;
   name: string;
+  gender?: '男' | '女' | '其他';
   occupation: string;
   ancestry: string;
   background: string;
