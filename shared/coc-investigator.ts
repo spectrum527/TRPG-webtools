@@ -384,7 +384,11 @@ function ageApplication(
   };
 }
 
-function updateAgeAttributes(card: Character, attributes: Record<string, number>): Character {
+/** Keep the invested portion of Dodge and Own Language even on cards without a ledger. */
+export function updateCocAttributes(
+  card: Character,
+  attributes: Record<string, number>,
+): Character {
   const skills = { ...card.skills };
   const preserve = (key: string, before: number, after: number) => {
     if (before !== after)
@@ -450,7 +454,7 @@ export function applyCocInvestigatorEdit(
     const attributes = { ...card.attributes };
     for (const key of COC_AGE_ATTRIBUTES)
       attributes[key] = applied.base[key] + (applied.changes[key] ?? 0);
-    result = updateAgeAttributes(card, attributes);
+    result = updateCocAttributes(card, attributes);
     investigator = {
       ...state,
       age: {
@@ -462,7 +466,7 @@ export function applyCocInvestigatorEdit(
     if (!state.age?.applied) return card;
     if (state.age.control.locked && state.age.applied.mode === 'manual')
       throw new Error('请先解锁手动年龄修正');
-    result = updateAgeAttributes(card, cocAgeBase(card));
+    result = updateCocAttributes(card, cocAgeBase(card));
     investigator = { ...state, age: { control: state.age.control } };
   } else if (
     edit.kind === 'wealth-setting' ||

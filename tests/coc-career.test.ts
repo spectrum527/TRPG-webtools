@@ -20,10 +20,13 @@ import {
 } from '../shared/coc-career';
 import {
   CreationPolicySchema,
+  addCocSpecialty,
+  changeCocSkillSlot,
   cocBudget,
   defaultCocAllocation,
   defaultCreationPolicy,
   policyFields,
+  resetAllocation,
   suggestAllocation,
   syncAllocation,
   updateCocCareer,
@@ -32,6 +35,7 @@ import {
   type CocAllocation,
 } from '../shared/creation';
 import {
+  applyManualAttributes,
   createCharacter,
   deriveCharacter,
   exportCharacter,
@@ -42,6 +46,7 @@ import {
 import type { Character } from '../shared/types';
 
 const policy = defaultCreationPolicy('coc');
+const skillLabel = (card: Character, key: string) => adjustmentLabel(card, 'skill', key);
 const settings = (changes: Partial<CocCareer> = {}): CocCareer => ({
   ...DEFAULT_COC_CAREER,
   ...changes,
@@ -192,6 +197,143 @@ describe('CoC 职业和专长目录', () => {
 });
 
 describe('CoC 专长分配与切换', () => {
+  it('学问和技艺的后缀只改变本卡名称，原本的选位、点数、房规与检定仍按同一个键生效', () => {
+    const initial = withPoints(investigator('记者'), {
+      occupational: { artCraft: 20, creditRating: 10 },
+      personal: { lore: 18, artCraft: 2 },
+    });
+    const skillSuffixes = { artCraft: '篆刻', lore: '地方志', artPhotography: '暗房冲印' };
+    const { card } = updateCocCareer(initial, settings({ skillSuffixes }));
+    expect(card.creation).toEqual(initial.creation);
+    expect(card.skills).toEqual(initial.skills);
+    expect(card.cocCareer?.specializationsEnabled).toBe(false);
+    expect(skillLabel(initial, 'artCraft')).toBe('艺术／手艺');
+    expect(skillLabel(card, 'artCraft')).toBe('艺术／手艺（篆刻）');
+    expect(skillLabel(card, 'artPhotography')).toBe('艺术／摄影（暗房冲印）');
+    expect(skillLabel(card, 'lore')).toBe('学问（地方志）');
+    expect(validateCreation(card, policy)).toEqual([]);
+    expect(
+      validateCreation(card, {
+        ...policy,
+        ranges: [{ field: 'skills.artCraft', min: 0, max: 26 }],
+      }),
+    ).toContain('艺术／手艺（篆刻）须在 0–26 内（当前 27）');
+    expect(
+      rollCheck(
+        'coc',
+        card,
+        { kind: 'skill', key: 'lore', edge: 'normal', modifier: 0, dc: 0 },
+        () => 3,
+      ),
+    ).toMatchObject({ label: '学问（地方志）检定', target: 18 });
+    const changed = updateCocOccupation(card, '教授').card;
+    expect(skillLabel(resetAllocation(suggestAllocation(changed, policy)), 'lore')).toBe(
+      '学问（地方志）',
+    );
+    expect(exportCharacter(card, 'md').split('## 可再次导入的数据')[0]).toContain(
+      '艺术／手艺（篆刻）',
+    );
+    for (const format of ['json', 'md'] as const) {
+      const reopened = parseCharacter(exportCharacter(card, format), 'coc');
+      expect(reopened.cocCareer?.skillSuffixes).toEqual(skillSuffixes);
+      expect(reopened.skills.artCraft).toBe(27);
+    }
+    const cleared = updateCocCareer(card, settings()).card;
+    expect(cleared.skills).toEqual(initial.skills);
+    expect(skillLabel(cleared, 'lore')).toBe('学问');
+  });
+
+  it('工匠的第二项技艺使用刚恢复的职业位置，再添加时不替换原选择', () => {
+    const original = investigator(
+      '工匠',
+      settings({
+        occupationId: 'workbook27',
+        skillSuffixes: { artCraft: '木刻' },
+      }),
+    );
+    const invested = withPoints(original, {
+      occupational: { artCraft: 16, creditRating: 10 },
+      personal: { artCraft: 2 },
+    });
+    const second = addCocSpecialty(invested, 'artCraft', '陶艺');
+    expect((second.card.creation as CocAllocation).occupationSkills.slice(1, 3)).toEqual([
+      'artCraft',
+      second.key,
+    ]);
+    expect(second.card.skills.artCraft).toBe(23);
+    expect(second.card.skills[second.key]).toBe(5);
+    expect(skillLabel(second.card, second.key)).toBe('艺术／手艺（陶艺）');
+    const third = addCocSpecialty(second.card, 'artCraft', '刺绣');
+    expect(third.card.creation).toEqual(second.card.creation);
+    expect(validateCreation(third.card, policy)).toEqual([]);
+    expect(() => addCocSpecialty(invested, 'artCraft', '木刻')).toThrow('区分');
+    expect(() => addCocSpecialty(invested, 'artCraft', '')).toThrow();
+  });
+
+  it('后缀只限学问与技艺，不能覆盖其他技能、构造重名或注入格式字符', () => {
+    for (const skillSuffixes of [
+      { creditRating: '额外' },
+      { spotHidden: '追踪' },
+      { customRadio: '试验' },
+      { lore: '' },
+      { lore: '一'.repeat(25) },
+      { artCraft: '<标签>' },
+      { artActing: '甲\n乙' },
+    ])
+      expect(CocCareerSchema.safeParse({ ...settings(), skillSuffixes }).success).toBe(false);
+    expect(
+      CocCareerSchema.safeParse(
+        settings({
+          skillSuffixes: { lore: '民俗' },
+          customSkills: [{ key: 'customFolk', label: '学问( 民俗 )', family: 'lore', base: 0 }],
+        }),
+      ).success,
+    ).toBe(false);
+    expect(
+      CocCareerSchema.parse(settings({ skillSuffixes: { loreBuddhism: '禅宗' } })).skillSuffixes
+        ?.loreBuddhism,
+    ).toBe('禅宗');
+  });
+
+  it('同类自定义专长分别投入，换位退回失效的职业点，重置保留选位、专长与基础值', () => {
+    const career = settings({
+      specializationsEnabled: true,
+      customSkills: [
+        { key: 'customPottery', family: 'artCraft', label: '陶艺', base: 5 },
+        { key: 'customGlass', family: 'artCraft', label: '玻璃吹制', base: 8 },
+      ],
+    });
+    const original = changeCocSkillSlot(investigator('记者', career), 0, 'customPottery');
+    const invested = withPoints(original, {
+      occupational: { customPottery: 20, creditRating: 12 },
+      personal: { customPottery: 3, customGlass: 7, dodge: 10, ownLanguage: 5 },
+    });
+    const swapped = changeCocSkillSlot(invested, 0, 'customGlass');
+    expect(invested.skills.customPottery).toBe(28);
+    expect(swapped.skills).toMatchObject({ customPottery: 8, customGlass: 15 });
+    expect(cocBudget(swapped)).toMatchObject({ spentOccupation: 12, spentPersonal: 25 });
+    expect(validateCreation(swapped, policy)).toEqual([]);
+    const manual = applyManualAttributes(swapped, { ...swapped.attributes, dex: 50, edu: 65 });
+    expect(manual.creation).toEqual(swapped.creation);
+    expect(manual.skills).toMatchObject({ dodge: 35, ownLanguage: 70, customGlass: 15 });
+    const suggested = suggestAllocation(manual, policy);
+    const reset = resetAllocation(suggested);
+    expect(reset.cocCareer).toEqual(career);
+    expect(reset.creation).toEqual({ ...suggested.creation, personal: {}, occupational: {} });
+    expect((reset.creation as CocAllocation).occupationSkills[0]).toBe('customGlass');
+    expect(reset.skills).toMatchObject({
+      customPottery: 5,
+      customGlass: 8,
+      dodge: 25,
+      ownLanguage: 65,
+      creditRating: 0,
+    });
+    expect(cocBudget(reset)).toMatchObject({ spentOccupation: 0, spentPersonal: 0 });
+    expect(cocBudget(suggested).spentOccupation).toBeGreaterThan(0);
+    expect(validateCreation(reset, policy).join()).toContain('信用评级');
+    expect(validateCreation(suggestAllocation(reset, policy), policy)).toEqual([]);
+  });
+
   it('分开计算同类专长的基础、职业投入和兴趣投入，并应用专长范围', () => {
     const art = investigator('艺术家', settings({ specializationsEnabled: true }));
     const allocation = art.creation as CocAllocation;

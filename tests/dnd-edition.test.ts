@@ -11,6 +11,7 @@ import {
   expertiseLimit,
   expertiseOptions,
   replacementCount,
+  resetAllocation,
   suggestAllocation,
   syncAllocation,
   validateCreation,
@@ -116,6 +117,22 @@ function room(edition?: DndEdition): Room {
 }
 
 describe('D&D editions and passive perception', () => {
+  it('clears only elective proficiencies and expertise under each edition', () => {
+    const old = resetAllocation(card('2014', { ancestry: '精灵' }));
+    expect(old.proficiencies.sort()).toEqual(['save:con', 'save:str', 'skill:perception']);
+    const modern = card('2024', { occupation: '游荡者', background: '警卫' });
+    const reset = resetAllocation(modern);
+    expect((modern.creation as DndAllocation).expertise).toHaveLength(2);
+    expect(reset.creation).toMatchObject({
+      classSkills: [],
+      ancestrySkills: [],
+      expertise: [],
+      backgroundSkills: (modern.creation as DndAllocation).backgroundSkills,
+    });
+    expect(reset.proficiencies).toContain('skill:perception');
+    expect(validateCreation(suggestAllocation(reset, policy), policy)).toEqual([]);
+  });
+
   it('preserves old cards and round-trips the edition and switch in both formats', () => {
     const old = parseCharacter(exportCharacter(card(), 'json'), 'dnd', '2014');
     expect(old.dndEdition).toBeUndefined();

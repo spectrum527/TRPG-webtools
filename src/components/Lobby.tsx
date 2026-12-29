@@ -601,6 +601,7 @@ export function Library({
               </div>
               <h2>{card.name}</h2>
               <p>
+                {card.gender && `${card.gender} · `}
                 {card.ancestry && `${card.ancestry} · `}
                 {card.occupation}
                 {card.rule === 'dnd' && ` · Lv.${card.level}`}

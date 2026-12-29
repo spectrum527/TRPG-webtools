@@ -6,7 +6,9 @@ import {
   CocCareerSchema,
   CocCustomSkillKeySchema,
   CocSkillKeySchema,
+  CocSkillSuffixSchema,
   chooseCocOccupationSkills,
+  cocCustomSkillKey,
   cocCareerErrors,
   cocOccupationBranches,
   cocOccupationSkillPool,
@@ -14,7 +16,10 @@ import {
   DEFAULT_COC_CAREER,
   cocOccupationProfile,
   cocSkillBase,
+  cocSkillCatalogForCard,
   cocSkillDefinitions,
+  cocSuffixedLabel,
+  cocSuffixSource,
   occupationOptions,
   type CocCareer,
 } from './coc-career';
@@ -251,7 +256,7 @@ export function policyFields(rule: RuleId, card?: Character) {
   const skills =
     rule === 'coc'
       ? [
-          ...COC_SKILL_CATALOG,
+          ...cocSkillCatalogForCard(card?.cocCareer, true),
           ...cocSkillDefinitions(card).filter((skill) => skill.source === 'custom'),
         ]
       : DND_SKILLS;
@@ -564,6 +569,75 @@ export function skillRange(policy: CreationPolicy, key: string): { min: number; 
     policy.ranges.find((r) => r.field === `skills.${key}`) ?? { min: 0, max: policy.cocSkillCap }
   );
 }
+
+/** Keep CoC slot choices and formula, or reapply the fixed D&D proficiencies. */
+export function resetAllocation(card: Character): Character {
+  const a = card.creation;
+  if (!a || a.rule !== card.rule) return card;
+  return syncAllocation({
+    ...card,
+    creation:
+      a.rule === 'coc' ? { ...a, occupational: {}, personal: {} } : defaultAllocation('dnd'),
+  });
+}
+
+/** A replaced skill's occupational input becomes read-only, so return any orphaned points. */
+export function changeCocSkillSlot(card: Character, index: number, key: string): Character {
+  const a = card.creation;
+  if (card.rule !== 'coc' || a?.rule !== 'coc') return card;
+  const options = occupationOptions(cocOccupationProfile(card), card)[index];
+  if (!options || (key && (!options.includes(key) || a.occupationSkills.includes(key))))
+    return card;
+  const occupationSkills = [...a.occupationSkills];
+  const previous = occupationSkills[index];
+  occupationSkills[index] = key;
+  const occupational = { ...a.occupational };
+  if (previous && !cocOccupationSkillPool(card, occupationSkills).includes(previous))
+    delete occupational[previous];
+  return syncAllocation({ ...card, creation: { ...a, occupationSkills, occupational } });
+}
+
+/** Add a separately scored specialty without replacing an existing occupation choice. */
+export function addCocSpecialty(card: Character, family: 'artCraft' | 'lore', suffix: string) {
+  const source = cocSuffixSource(family);
+  if (card.rule !== 'coc' || !source) throw new Error('仅适用于调查员的学问与技艺');
+  const career = card.cocCareer ?? DEFAULT_COC_CAREER;
+  const parsed = CocSkillSuffixSchema.safeParse(suffix);
+  if (!parsed.success) throw new Error(parsed.error.issues[0].message);
+  const key = cocCustomSkillKey();
+  const label = cocSuffixedLabel(source.label, parsed.data);
+  const change = updateCocCareer(card, {
+    ...career,
+    specializationsEnabled: true,
+    customSkills: [...career.customSkills, { key, label, family, base: source.base }],
+  });
+
+  // In basic mode a repeated wildcard (e.g. 工匠's two crafts) occupies one slot.
+  // Use only the newly restored slot, never a free choice or a skill with points.
+  const before = card.creation;
+  const after = change.card.creation;
+  const profile = cocOccupationProfile(change.card);
+  if (
+    !career.specializationsEnabled &&
+    profile?.reference &&
+    before?.rule === 'coc' &&
+    after?.rule === 'coc' &&
+    after.occupationSkills.length > before.occupationSkills.length
+  ) {
+    const matches = (group: string[]) => group.length === 1 && group[0] === family;
+    const first = profile.groups.findIndex(matches);
+    const slot = profile.groups.findIndex(
+      (group, i) =>
+        i > first &&
+        matches(group) &&
+        !before.occupationSkills.includes(after.occupationSkills[i]) &&
+        !after.occupational[after.occupationSkills[i]],
+    );
+    if (slot >= 0) change.card = changeCocSkillSlot(change.card, slot, key);
+  }
+  return { ...change, key };
+}
+
 export function validateCreation(card: Character, policy: CreationPolicy): string[] {
   const errors: string[] = [];
   if (!CreationPolicySchema.safeParse(policy).success || policy.rule !== card.rule)

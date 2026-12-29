@@ -12,7 +12,13 @@ import {
   resetCocAgeApplication,
   synchronizeCocInvestigator,
 } from '../shared/coc-investigator';
-import { createCharacter, deriveCharacter, exportCharacter, parseCharacter } from '../shared/rules';
+import {
+  applyManualAttributes,
+  createCharacter,
+  deriveCharacter,
+  exportCharacter,
+  parseCharacter,
+} from '../shared/rules';
 
 const now = '2026-11-12T00:00:00.000Z';
 const noRng = () => {
@@ -210,6 +216,34 @@ describe('CoC derived values', () => {
 });
 
 describe('CoC age corrections', () => {
+  it('replaces the age-adjusted base once and preserves old-card investments and current resources', () => {
+    const before = applyCocInvestigatorEdit(
+      investigator(45),
+      { kind: 'age-apply', deductions: { dex: 5 } },
+      { now, rng: () => 1 },
+    );
+    const next = applyManualAttributes(before, {
+      ...before.attributes,
+      dex: 50,
+      edu: 60,
+      pow: 60,
+      siz: 70,
+    });
+    expect(next.cocInvestigator?.age?.applied).toBeUndefined();
+    expect(before.cocInvestigator?.age?.applied).toBeDefined();
+    expect(next.cocInvestigator?.age?.control).toEqual(before.cocInvestigator?.age?.control);
+    expect(next).toMatchObject({
+      attributes: { luck: 45 },
+      skills: { dodge: 35, ownLanguage: 70 },
+      hp: 7,
+      maxHp: 12,
+      mp: 8,
+      maxMp: 12,
+      san: 99,
+    });
+    expect(getCocInvestigatorErrors(next)).toEqual([]);
+  });
+
   it.each([
     [15, 5, 0, 0, 0],
     [19, 5, 0, 0, 0],

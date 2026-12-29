@@ -7,6 +7,7 @@ import {
   COC_OCCUPATION_ATTRIBUTES,
   COC_OCCUPATION_TEMPLATE_MAX_BYTES,
   COC_SKILL_FAMILIES,
+  COC_SPECIALIZATIONS,
   DEFAULT_COC_CAREER,
   cocCustomSkillKey,
   cocOccupationBranches,
@@ -20,7 +21,7 @@ import {
   type CocOccupationAttribute,
   type CocSkillFamily,
 } from '../../shared/coc-career';
-import { updateCocCareer } from '../../shared/creation';
+import { updateCocCareer, type CocCareerChange } from '../../shared/creation';
 import type { Character } from '../../shared/types';
 import { downloadFile } from '../storage';
 import { AutoValueField } from './AutoValueField';
@@ -41,7 +42,7 @@ type OccupationDraft = {
 type SkillDraft = {
   key?: string;
   label: string;
-  base: string;
+  base?: string;
   family: CocSkillFamily | '';
 };
 
@@ -49,6 +50,15 @@ const formulaAttributes = COC_ATTRIBUTES.filter((attribute) =>
   COC_OCCUPATION_ATTRIBUTES.some((key) => key === attribute.key),
 );
 const familyOptions = Object.entries(COC_SKILL_FAMILIES) as [CocSkillFamily, string][];
+// Fighting and firearms have multiple bases. Leave those for the player to specify.
+const familyBases = new Map(
+  familyOptions.map(([family]) => {
+    const bases = new Set(
+      COC_SPECIALIZATIONS.filter((skill) => skill.family === family).map((skill) => skill.base),
+    );
+    return [family, bases.size === 1 ? String([...bases][0]) : ''] as const;
+  }),
+);
 const numberField = (value: string) => (value.trim() === '' ? NaN : Number(value));
 
 function occupationDraft(
@@ -83,16 +93,53 @@ function mergeSkills(existing: CocCustomSkill[], imported: CocCustomSkill[]): Co
   return [...skills.values()];
 }
 
+function returnedPoints(change: CocCareerChange) {
+  return [
+    change.returnedOccupation ? `职业点 ${change.returnedOccupation} 点` : '',
+    change.returnedPersonal ? `兴趣点 ${change.returnedPersonal} 点` : '',
+  ]
+    .filter(Boolean)
+    .join('、');
+}
+
+/** Some occupations replace generic skills with fixed specialties when enabled. */
+export function CocSpecializationNotice({ card }: { card: Character }) {
+  const career = card.cocCareer ?? DEFAULT_COC_CAREER;
+  if (career.specializationsEnabled) return null;
+  try {
+    const refund = returnedPoints(
+      updateCocCareer(card, { ...career, specializationsEnabled: true }),
+    );
+    return (
+      <>
+        保存后将启用技能专长。
+        {refund && (
+          <span className="specialty-refund" role="status">
+            职业技能范围会变化，将退回{refund}，请重新分配。
+          </span>
+        )}
+      </>
+    );
+  } catch (cause) {
+    return <span role="alert">{(cause as Error).message}</span>;
+  }
+}
+
 export function CocCareerEditor({
   card,
   onChange,
   disabled = false,
+  skillsOnly = false,
+  onSkillSaved,
 }: {
   card: Character;
   onChange: (card: Character) => void;
   disabled?: boolean;
+  skillsOnly?: boolean;
+  onSkillSaved?: () => void;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
+  const skillPanel = useRef<HTMLDetailsElement>(null);
   const [occupation, setOccupation] = useState<OccupationDraft | null>(null);
   const [skill, setSkill] = useState<SkillDraft | null>(null);
   const [notice, setNotice] = useState('');
@@ -110,50 +157,17 @@ export function CocCareerEditor({
       (skillPool.includes(skill.key) ||
         (card.creation?.rule === 'coc' && (card.creation.personal[skill.key] ?? 0) > 0)),
   );
-  const previewSkills = new Map(
-    [...career.customSkills, ...(occupation?.importedSkills ?? [])].map((entry) => [
-      entry.key,
-      entry,
-    ]),
-  );
-  const definitions = cocSkillDefinitions({
-    ...card,
-    cocCareer: {
-      ...career,
-      specializationsEnabled: true,
-      customSkills: [...previewSkills.values()],
-    },
-  }).filter(({ key }) => key !== 'creditRating' && key !== 'cthulhuMythos');
-  const skillLabels = new Map(definitions.map(({ key, label }) => [key, label]));
-  const currentSkills = new Set(cocSkillDefinitions(card).map(({ key }) => key));
-  const chooseSkills = definitions.filter(
-    ({ key, source }) =>
-      currentSkills.has(key) ||
-      (source === 'custom' && occupation?.importedSkills.some((entry) => entry.key === key)),
-  );
-  const skillGroups = [
-    ['常用技能', chooseSkills.filter((entry) => !entry.family && entry.source !== 'custom')],
-    ...familyOptions.map(
-      ([family, label]) =>
-        [label, chooseSkills.filter((entry) => entry.family === family)] as const,
-    ),
-    ['其他自定义技能', chooseSkills.filter((entry) => !entry.family && entry.source === 'custom')],
-  ] as const;
-
   const apply = (next: CocCareer, occupationName?: string, message = ''): boolean => {
     if (disabled) return false;
     try {
       const result = updateCocCareer(card, next, occupationName);
       onChange({ ...result.card, updatedAt: new Date().toISOString() });
       setError('');
-      const returned = [
-        result.returnedOccupation > 0 ? `职业点 ${result.returnedOccupation} 点` : '',
-        result.returnedPersonal > 0 ? `兴趣点 ${result.returnedPersonal} 点` : '',
-      ].filter(Boolean);
+      const returned = returnedPoints(result);
       setNotice(
         [
           message,
-          returned.length ? `已退回${returned.join('、')}。` : '',
+          returned ? `已退回${returned}。` : '',
           result.removedAdjustments
             ? `已移除失效技能的 ${result.removedAdjustments} 条局内修正。`
             : '',
@@ -195,17 +209,26 @@ export function CocCareerEditor({
         free: occupation.free,
       };
       const customSkills = mergeSkills(career.customSkills, occupation.importedSkills);
+      const enable =
+        !career.specializationsEnabled &&
+        occupation.importedSkills.some(
+          (skill) =>
+            skill.family && nextOccupation.groups.some((group) => group.includes(skill.key)),
+        );
       if (
         apply(
           {
             ...career,
+            specializationsEnabled: career.specializationsEnabled || enable,
             branchId: undefined,
             occupationId: undefined,
             customOccupation: nextOccupation,
             customSkills,
           },
           nextOccupation.name,
-          '自定义职业已保存并应用。',
+          enable
+            ? '自定义职业已保存并应用，已启用模板引用的技能专长。'
+            : '自定义职业已保存并应用。',
         )
       )
         setOccupation(null);
@@ -247,9 +270,17 @@ export function CocCareerEditor({
     );
   };
 
-  const saveSkill = () => {
+  const startSkill = () => {
+    if (skillPanel.current) skillPanel.current.open = true;
+    setError('');
+    setNotice('');
+    setSkill({ label: '', family: '' });
+  };
+  const skillBase = skill?.base ?? (skill?.family ? (familyBases.get(skill.family) ?? '') : '1');
+  const atLimit = career.customSkills.length >= COC_CUSTOM_SKILL_LIMIT;
+  const saveSkill = (addAnother = false) => {
     if (!skill || disabled) return;
-    const base = numberField(skill.base);
+    const base = numberField(skillBase);
     if (!Number.isInteger(base) || base < 0 || base > 99) {
       setError('请填写 0 至 99 的整数技能基础值。');
       return;
@@ -263,92 +294,58 @@ export function CocCareerEditor({
     const customSkills = skill.key
       ? career.customSkills.map((entry) => (entry.key === skill.key ? nextSkill : entry))
       : [...career.customSkills, nextSkill];
-    if (apply({ ...career, customSkills }, undefined, '自定义技能已保存。')) setSkill(null);
+    const enable = !!skill.family && !career.specializationsEnabled;
+    if (
+      apply(
+        {
+          ...career,
+          customSkills,
+          specializationsEnabled: career.specializationsEnabled || enable,
+        },
+        undefined,
+        enable ? '自定义技能已保存，已启用技能专长。' : '自定义技能已保存。',
+      )
+    ) {
+      setSkill(addAnother ? { label: '', base: skill.base, family: skill.family } : null);
+      onSkillSaved?.();
+    }
   };
 
-  return (
-    <section className="coc-section" aria-label="职业与技能专长">
-      <div className="coc-toggles">
-        <label className="coc-toggle">
-          <input
-            type="checkbox"
-            checked={career.branchesEnabled}
-            disabled={disabled}
-            onChange={(event) => apply({ ...career, branchesEnabled: event.target.checked })}
-          />
-          启用职业分支
-        </label>
-        <label className="coc-toggle">
-          <input
-            type="checkbox"
-            checked={career.specializationsEnabled}
-            disabled={disabled}
-            onChange={(event) => apply({ ...career, specializationsEnabled: event.target.checked })}
-          />
-          启用技能专长
-        </label>
-      </div>
-      {career.branchesEnabled &&
-        (branches.length ? (
-          <label className="field">
-            职业分支
-            <select
-              value={career.branchId ?? ''}
-              disabled={disabled}
-              onChange={(event) => apply({ ...career, branchId: event.target.value || undefined })}
-            >
-              <option value="">通用职业 · {card.occupation}</option>
-              {branches.map((branch) => (
-                <option key={branch.id} value={branch.id}>
-                  {branch.name} ·{' '}
-                  {branch.reference
-                    ? cocOccupationSource(branch)
-                    : COC_CAREER_SOURCE_LABELS[branch.source]}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : (
-          <p className="subtle-note">
-            {career.occupationId
-              ? '目录已分别列出职业变体，可在职业选择中搜索。'
-              : card.occupation
-                ? '当前职业没有预设分支。'
-                : '选择调查员职业后可查看分支。'}
-          </p>
-        ))}
+  function renderOccupationEditor() {
+    const previewSkills = new Map(
+      [...career.customSkills, ...(occupation?.importedSkills ?? [])].map((entry) => [
+        entry.key,
+        entry,
+      ]),
+    );
+    const definitions = cocSkillDefinitions({
+      ...card,
+      cocCareer: {
+        ...career,
+        specializationsEnabled: true,
+        customSkills: [...previewSkills.values()],
+      },
+    }).filter(({ key }) => key !== 'creditRating' && key !== 'cthulhuMythos');
+    const skillLabels = new Map(definitions.map(({ key, label }) => [key, label]));
+    const currentSkills = new Set(cocSkillDefinitions(card).map(({ key }) => key));
+    const chooseSkills = definitions.filter(
+      ({ key, source }) =>
+        currentSkills.has(key) ||
+        (source === 'custom' && occupation?.importedSkills.some((entry) => entry.key === key)),
+    );
+    const skillGroups = [
+      ['常用技能', chooseSkills.filter((entry) => !entry.family && entry.source !== 'custom')],
+      ...familyOptions.map(
+        ([family, label]) =>
+          [label, chooseSkills.filter((entry) => entry.family === family)] as const,
+      ),
+      [
+        '其他自定义技能',
+        chooseSkills.filter((entry) => !entry.family && entry.source === 'custom'),
+      ],
+    ] as const;
 
-      {profile?.notes && <p className="subtle-note">{profile.notes}</p>}
-      {pendingBases.length > 0 && (
-        <div className="coc-subsection">
-          <h4>扩展技能基础值</h4>
-          <p className="field-help">
-            原表未提供以下基础值，暂显示 0。请解锁并切换为手动填写，由主持人审核。
-          </p>
-          <div className="coc-inline-fields">
-            {pendingBases.map((skill) => (
-              <AutoValueField
-                key={skill.key}
-                label={skill.label}
-                automatic={0}
-                control={career.skillBases?.[skill.key]}
-                min={0}
-                max={99}
-                disabled={disabled}
-                onEdit={(edit) => {
-                  apply({
-                    ...career,
-                    skillBases: {
-                      ...career.skillBases,
-                      [skill.key]: editValueControl(career.skillBases?.[skill.key], edit, 0),
-                    },
-                  });
-                }}
-              />
-            ))}
-          </div>
-        </div>
-      )}
+    return (
       <details className="coc-record">
         <summary>
           <span>自定义职业{custom ? ` · ${custom.name}` : ''}</span>
@@ -580,12 +577,125 @@ export function CocCareerEditor({
           </div>
         )}
       </details>
+    );
+  }
 
-      <details className="coc-record">
+  return (
+    <section
+      className={skillsOnly ? 'coc-section allocation-custom' : 'coc-section'}
+      aria-label={skillsOnly ? '技能与专长' : '职业与技能专长'}
+    >
+      <div className="coc-toggles">
+        {!skillsOnly && (
+          <label className="coc-toggle">
+            <input
+              type="checkbox"
+              checked={career.branchesEnabled}
+              disabled={disabled}
+              onChange={(event) => apply({ ...career, branchesEnabled: event.target.checked })}
+            />
+            启用职业分支
+          </label>
+        )}
+        <label className="coc-toggle">
+          <input
+            type="checkbox"
+            checked={career.specializationsEnabled}
+            disabled={disabled}
+            onChange={(event) => apply({ ...career, specializationsEnabled: event.target.checked })}
+          />
+          启用技能专长
+        </label>
+        {skillsOnly && (
+          <button
+            type="button"
+            className="button secondary compact"
+            disabled={disabled || atLimit || !!skill}
+            onClick={startSkill}
+          >
+            <Plus size={14} /> 添加自定义技能
+          </button>
+        )}
+      </div>
+      {!skillsOnly &&
+        career.branchesEnabled &&
+        (branches.length ? (
+          <label className="field">
+            职业分支
+            <select
+              value={career.branchId ?? ''}
+              disabled={disabled}
+              onChange={(event) => apply({ ...career, branchId: event.target.value || undefined })}
+            >
+              <option value="">通用职业 · {card.occupation}</option>
+              {branches.map((branch) => (
+                <option key={branch.id} value={branch.id}>
+                  {branch.name} ·{' '}
+                  {branch.reference
+                    ? cocOccupationSource(branch)
+                    : COC_CAREER_SOURCE_LABELS[branch.source]}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <p className="subtle-note">
+            {career.occupationId
+              ? '目录已分别列出职业变体，可在职业选择中搜索。'
+              : card.occupation
+                ? '当前职业没有预设分支。'
+                : '选择调查员职业后可查看分支。'}
+          </p>
+        ))}
+
+      {!skillsOnly && profile?.notes && <p className="subtle-note">{profile.notes}</p>}
+      {pendingBases.length > 0 && (
+        <div className="coc-subsection">
+          <h4>扩展技能基础值</h4>
+          <p className="field-help">
+            原表未提供以下基础值，暂显示 0。请解锁并切换为手动填写，由主持人审核。
+          </p>
+          <div className="coc-inline-fields">
+            {pendingBases.map((skill) => (
+              <AutoValueField
+                key={skill.key}
+                label={skill.label}
+                automatic={0}
+                control={career.skillBases?.[skill.key]}
+                min={0}
+                max={99}
+                disabled={disabled}
+                onEdit={(edit) => {
+                  apply({
+                    ...career,
+                    skillBases: {
+                      ...career.skillBases,
+                      [skill.key]: editValueControl(career.skillBases?.[skill.key], edit, 0),
+                    },
+                  });
+                }}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+      {!skillsOnly && renderOccupationEditor()}
+
+      <details
+        ref={skillPanel}
+        className="coc-record custom-skill-record"
+        hidden={skillsOnly && !skill && !career.customSkills.length}
+      >
         <summary>
           <span>自定义技能</span>
+          <small>
+            {career.customSkills.length} / {COC_CUSTOM_SKILL_LIMIT}
+          </small>
           <ChevronDown size={15} aria-hidden="true" />
         </summary>
+        <p className="field-help">
+          同一类别可以添加多项专长，分别计点。要投入职业点，请先在「职业技能范围」选中这项技能。
+        </p>
         {career.customSkills.length > 0 && (
           <div className="coc-record-list">
             {career.customSkills.map((entry) => (
@@ -594,6 +704,7 @@ export function CocCareerEditor({
                 <span>
                   基础值 {entry.base}
                   {entry.family ? ` · ${COC_SKILL_FAMILIES[entry.family]}` : ''}
+                  {entry.family && !career.specializationsEnabled && ' · 专长未启用'}
                 </span>
                 <button
                   type="button"
@@ -637,11 +748,13 @@ export function CocCareerEditor({
           </div>
         )}
         {skill ? (
-          <div className="coc-section">
+          <div className="coc-section" key={skill.key ?? career.customSkills.length}>
             <div className="form-grid">
               <label className="field">
                 技能名称
                 <input
+                  autoFocus
+                  placeholder="例如：陶艺、波斯语"
                   maxLength={80}
                   value={skill.label}
                   disabled={disabled}
@@ -654,14 +767,16 @@ export function CocCareerEditor({
                   type="number"
                   min={0}
                   max={99}
-                  value={skill.base}
+                  value={skillBase}
+                  placeholder="手动填写"
                   disabled={disabled}
                   onChange={(event) => setSkill({ ...skill, base: event.target.value })}
                 />
               </label>
-              <label className="field">
+              <label className="field span-two">
                 技能类别
                 <select
+                  aria-label="技能类别"
                   value={skill.family}
                   disabled={disabled}
                   onChange={(event) =>
@@ -675,7 +790,15 @@ export function CocCareerEditor({
                     </option>
                   ))}
                 </select>
-                <small>设为专长的技能随技能专长开关启停。</small>
+                {skill.family && (
+                  <small>
+                    {career.specializationsEnabled ? (
+                      '关闭技能专长时，这项技能会隐藏，投入的点数会退回。'
+                    ) : (
+                      <CocSpecializationNotice card={card} />
+                    )}
+                  </small>
+                )}
               </label>
             </div>
             <div className="coc-actions">
@@ -683,10 +806,20 @@ export function CocCareerEditor({
                 type="button"
                 className="button primary compact"
                 disabled={disabled}
-                onClick={saveSkill}
+                onClick={() => saveSkill()}
               >
                 保存技能
               </button>
+              {!skill.key && career.customSkills.length + 1 < COC_CUSTOM_SKILL_LIMIT && (
+                <button
+                  type="button"
+                  className="button secondary compact"
+                  disabled={disabled}
+                  onClick={() => saveSkill(true)}
+                >
+                  保存并继续添加
+                </button>
+              )}
               <button
                 type="button"
                 className="button secondary compact"
@@ -703,10 +836,10 @@ export function CocCareerEditor({
           <button
             type="button"
             className="button secondary compact"
-            disabled={disabled || career.customSkills.length >= COC_CUSTOM_SKILL_LIMIT}
-            onClick={() => setSkill({ label: '', base: '1', family: '' })}
+            disabled={disabled || atLimit}
+            onClick={startSkill}
           >
-            <Plus size={14} /> 添加技能
+            <Plus size={14} /> {atLimit ? '已达技能上限' : '添加技能'}
           </button>
         )}
       </details>

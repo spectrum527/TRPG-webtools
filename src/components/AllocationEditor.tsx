@@ -1,11 +1,12 @@
 import {
+  COC_SKILL_FAMILIES,
   cocOccupationProfile,
   cocSkillDefinitions,
   cocOccupationSkillPool,
   cocOptionalOccupationSlots,
 } from '../../shared/coc-career';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, Check, CircleAlert, RefreshCw, ShieldCheck } from 'lucide-react';
+import { ArrowUp, Check, CircleAlert, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react';
 import type { Character } from '../../shared/types';
 import { DND_SKILLS, DND_ATTRIBUTES } from '../../shared/rules';
 import {
@@ -14,6 +15,7 @@ import {
   expertiseOptions,
   cocBudget,
   cocSkillBase,
+  changeCocSkillSlot,
   defaultAllocation,
   defaultCocAllocation,
   dndAncestry,
@@ -22,6 +24,7 @@ import {
   expertiseLimit,
   occupationOptions,
   replacementCount,
+  resetAllocation,
   skillRange,
   suggestAllocation,
   syncAllocation,
@@ -32,6 +35,8 @@ import {
 import { getDndEdition } from '../../shared/dnd-edition';
 import { sortCocSkills } from '../../shared/coc-skill-order';
 import { CocSkillOrderSelect, useCocSkillOrder } from './CocSkillOrder';
+import { CocCareerEditor } from './CocCareerEditor';
+import { CocSkillSuffix, suffixEditorSource } from './CocSkillSuffix';
 
 export function ValidationSummary({
   errors,
@@ -77,9 +82,18 @@ export function AllocationEditor({
   onChange: (card: Character) => void;
 }) {
   const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState<'all' | 'custom' | 'specialties'>('all');
+  const [editingKey, setEditingKey] = useState('');
+  const [undo, setUndo] = useState<{
+    previous: NonNullable<Character['creation']>;
+    current: Character['creation'];
+    message: string;
+  }>();
   const [skillOrder, setSkillOrder] = useCocSkillOrder('allocation', 'occupation');
   const [pinnedSkills, setPinnedSkills] = useState<string[] | null>(null);
   const budgetRef = useRef<HTMLDivElement>(null);
+  const ledgerHeaderRef = useRef<HTMLDivElement>(null);
+  const addedSkill = useRef('');
   const [floatingBudget, setFloatingBudget] = useState(false);
   const [budgetOffset, setBudgetOffset] = useState(60);
   const a = card.creation;
@@ -87,8 +101,8 @@ export function AllocationEditor({
     const overview = budgetRef.current;
     const scrollRoot = overview?.closest('.modal-content');
     const tabs = scrollRoot?.querySelector('.editor-tabs');
-    const lastCounter = overview?.children[1];
-    if (!overview || !scrollRoot || !lastCounter || a?.rule !== 'coc') return;
+    const ledgerHeader = ledgerHeaderRef.current;
+    if (!overview || !scrollRoot || !ledgerHeader || a?.rule !== 'coc') return;
     let observer: IntersectionObserver | undefined;
     const update = () => {
       const offset = Math.ceil(tabs?.getBoundingClientRect().height ?? 52);
@@ -97,13 +111,16 @@ export function AllocationEditor({
       observer = new IntersectionObserver(
         () => {
           setFloatingBudget(
-            lastCounter.getBoundingClientRect().bottom <=
+            ledgerHeader.getBoundingClientRect().bottom <=
               scrollRoot.getBoundingClientRect().top + offset,
           );
         },
         { root: scrollRoot, rootMargin: `-${offset}px 0px 0px 0px`, threshold: [0, 1] },
       );
-      observer.observe(lastCounter);
+      // Keep the floating counters off the occupation and custom skill controls.
+      // Also observe the overview for jumps directly to a skill below the fold.
+      observer.observe(overview);
+      observer.observe(ledgerHeader);
     };
     const resize = new ResizeObserver(update);
     resize.observe(scrollRoot);
@@ -137,33 +154,95 @@ export function AllocationEditor({
         </button>
       </div>
     );
-  const recommend = () => onChange(suggestAllocation(card, policy));
+  const replace = (next: Character, message: string) => {
+    setUndo({ previous: a, current: next.creation, message });
+    setPinnedSkills(null);
+    onChange(next);
+  };
+  const coc = a.rule === 'coc';
+  const noPointsSpent =
+    coc && !Object.values(a.occupational).some(Boolean) && !Object.values(a.personal).some(Boolean);
   const header = (
-    <div className="prep-section-heading editor-tab-heading">
-      <div>
-        <span className="mini-label">
-          {card.rule === 'dnd'
-            ? `SKILLS & PROFICIENCIES · ${getDndEdition(card.dndEdition)}`
-            : 'SKILL ALLOCATION · COC 7'}
-        </span>
-        <h3>技能与熟练</h3>
-        <p>
-          {card.rule === 'coc'
-            ? '基础值 + 职业投入 + 兴趣投入 = 最终技能值'
-            : '按来源选择熟练项，检定加值自动计算。'}
-        </p>
+    <>
+      <div className="prep-section-heading editor-tab-heading">
+        <div>
+          <span className="mini-label">
+            {card.rule === 'dnd'
+              ? `SKILLS & PROFICIENCIES · ${getDndEdition(card.dndEdition)}`
+              : 'SKILL ALLOCATION · COC 7'}
+          </span>
+          <h3>技能与熟练</h3>
+          <p>
+            {card.rule === 'coc'
+              ? '基础值 + 职业投入 + 兴趣投入 = 最终技能值'
+              : '按来源选择熟练项，检定加值自动计算。'}
+          </p>
+        </div>
+        <div className="editor-tab-actions">
+          <button
+            className="button secondary compact"
+            disabled={noPointsSpent}
+            onClick={() => {
+              setFilter('all');
+              replace(
+                resetAllocation(card),
+                coc
+                  ? '已退回全部职业点和兴趣点，保留职业技能选择。'
+                  : '已清除自选熟练和专精，保留固定熟练项。',
+              );
+            }}
+          >
+            <RotateCcw size={14} />
+            {coc ? '重置点数' : '重置熟练'}
+          </button>
+          <button
+            className="button secondary compact"
+            onClick={() => {
+              setFilter('all');
+              replace(suggestAllocation(card, policy), '已应用建议分配。');
+            }}
+          >
+            <RefreshCw size={14} />
+            建议分配
+          </button>
+        </div>
       </div>
-      <button className="button secondary compact" onClick={recommend}>
-        <RefreshCw size={14} />
-        建议分配
-      </button>
-    </div>
+      {undo?.current === a && (
+        <div className="editor-action-notice">
+          <span role="status">{undo.message}</span>
+          <button
+            className="text-button"
+            onClick={() => {
+              set(undo.previous);
+              setUndo(undefined);
+            }}
+          >
+            撤销分配
+          </button>
+        </div>
+      )}
+    </>
   );
   if (a.rule === 'coc') {
     const profile = cocOccupationProfile(card);
     const budget = cocBudget(card);
     const occupied = new Set(cocOccupationSkillPool(card));
-    const sortedSkills = sortCocSkills(cocSkillDefinitions(card), card, skillOrder);
+    const definitions = cocSkillDefinitions(card);
+    const labels = new Map(definitions.map(({ key, label }) => [key, label]));
+    const hasCustom = definitions.some((skill) => skill.source === 'custom');
+    const sortedSkills = sortCocSkills(definitions, card, skillOrder);
+    if (filter === 'specialties' && skillOrder === 'occupation') {
+      // Keep the writable rows together ahead of the long list of preset examples.
+      const priority = (skill: (typeof sortedSkills)[number]) =>
+        (occupied.has(skill.key) ? 2 : 0) +
+        Number(
+          skill.key === 'lore' ||
+            skill.key === 'artCraft' ||
+            skill.source === 'custom' ||
+            !!card.cocCareer?.skillSuffixes?.[skill.key],
+        );
+      sortedSkills.sort((a, b) => priority(b) - priority(a));
+    }
     const skillRanks = pinnedSkills ? new Map(pinnedSkills.map((key, i) => [key, i])) : null;
     const displaySkills = skillRanks
       ? [...sortedSkills].sort(
@@ -171,6 +250,23 @@ export function AllocationEditor({
         )
       : sortedSkills;
     const options = occupationOptions(profile, card);
+    const term = search.trim().toLocaleLowerCase();
+    const filteredSkills = displaySkills.filter((skill) => {
+      const family = skill.family ?? skill.key;
+      if (filter === 'specialties' && family !== 'artCraft' && family !== 'lore') return false;
+      if (filter === 'custom' && hasCustom && skill.source !== 'custom') return false;
+      const category =
+        family === 'artCraft'
+          ? '技艺 艺术／手艺'
+          : skill.family
+            ? COC_SKILL_FAMILIES[skill.family]
+            : '';
+      return (
+        skill.key === editingKey ||
+        skill.label.toLocaleLowerCase().includes(term) ||
+        category.includes(term)
+      );
+    });
     const optional = profile ? cocOptionalOccupationSlots(profile, card) : new Set<number>();
     const restrictedInterest = policy.allowInterestOnOccupation === false;
     const invalidInterest =
@@ -278,15 +374,20 @@ export function AllocationEditor({
                       aria-label={`职业技能 ${i + 1}`}
                       value={a.occupationSkills[i] ?? ''}
                       onChange={(e) => {
-                        const selections = [...a.occupationSkills];
-                        selections[i] = e.target.value;
-                        set({ ...a, occupationSkills: selections });
+                        const next = changeCocSkillSlot(card, i, e.target.value);
+                        const returned = budget.spentOccupation - cocBudget(next).spentOccupation;
+                        if (returned) replace(next, `已退回原技能的 ${returned} 点职业点。`);
+                        else onChange(next);
                       }}
                     >
                       <option value="">{optional.has(i) ? '不选择（可选）' : '请选择'}</option>
                       {options.map((key) => (
-                        <option key={key} value={key}>
-                          {cocSkillDefinitions(card).find((s) => s.key === key)?.label}
+                        <option
+                          key={key}
+                          value={key}
+                          disabled={a.occupationSkills.some((entry, j) => j !== i && entry === key)}
+                        >
+                          {labels.get(key)}
                         </option>
                       ))}
                     </select>
@@ -294,7 +395,7 @@ export function AllocationEditor({
                 ))}
               </div>
               <p className="subtle-note">
-                技能不能重复；更换技能后，原技能的职业投入需移回允许范围。
+                同一技能只能选一次。更换后，不再属于职业范围的技能会退回职业点。
                 {profile.reference &&
                   !card.cocCareer?.specializationsEnabled &&
                   '未启用专长时，同类技能的重复位置合并；启用后可分别分配。'}
@@ -305,6 +406,16 @@ export function AllocationEditor({
             </>
           )}
         </details>
+        <CocCareerEditor
+          key={card.id}
+          card={card}
+          onChange={onChange}
+          skillsOnly
+          onSkillSaved={() => {
+            setSearch('');
+            setFilter('custom');
+          }}
+        />
         <div className="allocation-filter">
           <input
             aria-label="搜索分配技能"
@@ -314,7 +425,30 @@ export function AllocationEditor({
           />
           <span>技能上限 {policy.cocSkillCap} · 单项范围优先</span>
         </div>
-        <CocSkillOrderSelect value={skillOrder} onChange={setSkillOrder} />
+        <div className="allocation-skill-tools">
+          <label className="coc-toggle">
+            <input
+              type="checkbox"
+              checked={filter === 'specialties'}
+              onChange={(event) => {
+                setSearch('');
+                setFilter(event.target.checked ? 'specialties' : 'all');
+              }}
+            />
+            仅看学问与技艺
+          </label>
+          {hasCustom && (
+            <label className="coc-toggle">
+              <input
+                type="checkbox"
+                checked={filter === 'custom'}
+                onChange={(event) => setFilter(event.target.checked ? 'custom' : 'all')}
+              />
+              仅看自定义
+            </label>
+          )}
+          <CocSkillOrderSelect value={skillOrder} onChange={setSkillOrder} />
+        </div>
         {restrictedInterest && (
           <div className="allocation-policy-note">
             <p>本房间专点专用：兴趣点不能投入职业技能或信用评级。</p>
@@ -348,61 +482,97 @@ export function AllocationEditor({
             if (!event.currentTarget.contains(event.relatedTarget)) setPinnedSkills(null);
           }}
         >
-          <div className="allocation-row ledger-head">
+          <div className="allocation-row ledger-head" ref={ledgerHeaderRef}>
             <span>技能 / 基础</span>
             <span>职业点</span>
             <span>兴趣点</span>
             <span>合计</span>
           </div>
-          {displaySkills
-            .filter((s) => s.label.includes(search))
-            .map((skill) => {
-              const base = cocSkillBase(card, skill.key),
-                total = card.skills[skill.key] ?? base;
-              const range = skillRange(policy, skill.key);
-              const mythosLocked = skill.key === 'cthulhuMythos' && !policy.allowMythos;
-              return (
-                <div
-                  className={`allocation-row ${total > range.max || total < range.min ? 'out-of-range' : ''}`}
-                  key={skill.key}
+          {!filteredSkills.length && (
+            <p className="subtle-note">没有匹配的技能，可在上方添加自定义技能。</p>
+          )}
+          {filteredSkills.map((skill) => {
+            const source = suffixEditorSource(skill);
+            const base = cocSkillBase(card, skill),
+              total = card.skills[skill.key] ?? base;
+            const range = skillRange(policy, skill.key);
+            const mythosLocked = skill.key === 'cthulhuMythos' && !policy.allowMythos;
+            const slots =
+              skill.source === 'custom' && !occupied.has(skill.key) && profile
+                ? options.flatMap((choices, i) => (choices.includes(skill.key) ? [i + 1] : []))
+                : null;
+            return (
+              <div
+                className={`allocation-row ${total > range.max || total < range.min ? 'out-of-range' : ''}`}
+                key={skill.key}
+                ref={
+                  skill.source === 'custom'
+                    ? (row) => {
+                        if (row && addedSkill.current === skill.key) {
+                          row.scrollIntoView({ block: 'center' });
+                          addedSkill.current = '';
+                        }
+                      }
+                    : undefined
+                }
+              >
+                <span
+                  className="allocation-skill"
+                  onFocus={source ? () => setEditingKey(skill.key) : undefined}
+                  onBlur={source ? () => setEditingKey('') : undefined}
                 >
-                  <span className="allocation-skill">
+                  {source ? (
+                    <CocSkillSuffix
+                      card={card}
+                      source={source}
+                      existing={skill.source === 'custom' ? skill : undefined}
+                      onChange={onChange}
+                      onAdd={(next, key) => {
+                        addedSkill.current = key;
+                        setPinnedSkills(null);
+                        setSearch('');
+                        setFilter('specialties');
+                        onChange(next);
+                      }}
+                    />
+                  ) : (
                     <b>{skill.label}</b>
-                    <small>
-                      基础 {base} · 范围 {range.min}–{range.max}
-                      {occupied.has(skill.key) && ' · 职业'}
-                    </small>
-                  </span>
-                  <input
-                    aria-label={`${skill.label}职业点`}
-                    type="number"
-                    min={0}
-                    max={Math.max(0, range.max - base - (a.personal[skill.key] ?? 0))}
-                    disabled={!occupied.has(skill.key) || mythosLocked}
-                    value={a.occupational[skill.key] ?? 0}
-                    onChange={(e) =>
-                      updatePoints(skill.key, 'occupational', Number(e.target.value))
-                    }
-                  />
-                  <input
-                    aria-label={`${skill.label}兴趣点`}
-                    type="number"
-                    min={0}
-                    max={Math.max(0, range.max - base - (a.occupational[skill.key] ?? 0))}
-                    disabled={mythosLocked || (restrictedInterest && occupied.has(skill.key))}
-                    value={a.personal[skill.key] ?? 0}
-                    onChange={(e) => updatePoints(skill.key, 'personal', Number(e.target.value))}
-                  />
-                  <strong aria-label={`${skill.label}最终值`}>{total}</strong>
-                </div>
-              );
-            })}
+                  )}
+                  <small>
+                    基础 {base} · 范围 {range.min}–{range.max}
+                    {occupied.has(skill.key) && ' · 职业'}
+                    {slots &&
+                      (slots.length ? ` · 可选职业位置 ${slots.join('、')}` : ' · 仅限兴趣点')}
+                  </small>
+                </span>
+                <input
+                  aria-label={`${skill.label}职业点`}
+                  type="number"
+                  min={0}
+                  max={Math.max(0, range.max - base - (a.personal[skill.key] ?? 0))}
+                  disabled={!occupied.has(skill.key) || mythosLocked}
+                  value={a.occupational[skill.key] ?? 0}
+                  onChange={(e) => updatePoints(skill.key, 'occupational', Number(e.target.value))}
+                />
+                <input
+                  aria-label={`${skill.label}兴趣点`}
+                  type="number"
+                  min={0}
+                  max={Math.max(0, range.max - base - (a.occupational[skill.key] ?? 0))}
+                  disabled={mythosLocked || (restrictedInterest && occupied.has(skill.key))}
+                  value={a.personal[skill.key] ?? 0}
+                  onChange={(e) => updatePoints(skill.key, 'personal', Number(e.target.value))}
+                />
+                <strong aria-label={`${skill.label}最终值`}>{total}</strong>
+              </div>
+            );
+          })}
         </div>
         <p className="subtle-note">
           {policy.requireAllPoints
             ? '主持人要求用完两类点数。'
             : '可以保留未分配点数；超支无法通过。'}{' '}
-          专业技能分别分配，额外专长请与主持人约定并记录；此处不会把同一技能的点数用于多个专长。
+          同类专长分别计点。要投入职业点，请先在「职业技能范围」选择对应的技能。
         </p>
         <ValidationSummary errors={errors} />
       </div>

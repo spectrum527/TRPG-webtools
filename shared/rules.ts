@@ -28,6 +28,7 @@ import {
   CocInvestigatorSchema,
   synchronizeCocInvestigator,
   resetCocAgeApplication,
+  updateCocAttributes,
   getCocInvestigatorErrors,
 } from './coc-investigator';
 import { CocSessionSchema, cocCurrentLuck } from './coc-session';
@@ -217,6 +218,7 @@ const CharacterSchema = z
     cocInvestigator: CocInvestigatorSchema.optional(),
     cocSession: CocSessionSchema.optional(),
     name: string(80),
+    gender: z.enum(['男', '女', '其他']).optional(),
     occupation: string(80),
     ancestry: string(80),
     background: string(500),
@@ -313,6 +315,7 @@ const CharacterSchema = z
 
 const FIELD_LABELS: Record<string, string> = {
   name: '姓名',
+  gender: '性别',
   occupation: '职业',
   ancestry: '族裔',
   background: '背景',
@@ -549,6 +552,25 @@ export function createCharacter(
   };
 }
 
+/** Replace a complete set in one pass so empty inputs never lower current HP or MP. */
+export function applyManualAttributes(
+  card: Character,
+  attributes: Character['attributes'],
+): Character {
+  const dnd = card.rule === 'dnd';
+  const fields = dnd ? DND_ATTRIBUTES : COC_ATTRIBUTES;
+  for (const { key, label } of fields) {
+    const value = attributes[key];
+    if (!Number.isInteger(value) || value < 1 || value > (dnd ? 30 : 100))
+      throw new Error(`请填写有效的${label}属性`);
+  }
+  return deriveCharacter(
+    dnd
+      ? syncAllocation({ ...card, attributes })
+      : updateCocAttributes(resetCocAgeApplication(card), attributes),
+  );
+}
+
 /** Like manual attribute edits: update derived values without healing or erasing allocations. */
 export function reduceCocAttributes(
   character: Character,
@@ -672,6 +694,7 @@ export function exportCharacter(character: Character, format: 'json' | 'md'): st
   if (format === 'json') return `${json}\n`;
   if (format !== 'md') throw new Error('只支持 JSON 或 Markdown 导出');
   const heading = valid.name.replace(/[\r\n]/g, ' ');
+  const gender = valid.gender ? `性别：${valid.gender}\n\n` : '';
   const edition = getDndEdition(valid.dndEdition);
   const rule =
     valid.rule === 'coc'
@@ -682,11 +705,23 @@ export function exportCharacter(character: Character, format: 'json' | 'md'): st
   const passive = valid.passivePerceptionEnabled ? ` · 被动察觉 ${passivePerception(valid)}` : '';
   const effective = effectiveCharacter(valid);
   const clean = (text: string) => text.replace(/[\r\n|`]/g, ' ');
+  const specialties = valid.cocCareer
+    ? cocSkillDefinitions(valid)
+        .filter(
+          ({ key, source, family }) =>
+            valid.cocCareer?.skillSuffixes?.[key] ||
+            (source === 'custom' && (family === 'lore' || family === 'artCraft')),
+        )
+        .map(({ key, label, base }) => `- \`${clean(label)}\` ${valid.skills[key] ?? base}%`)
+    : [];
+  const specialtySummary = specialties.length
+    ? `\n\n## 学问与技艺\n\n${specialties.join('\n')}`
+    : '';
   const adjustments = hasAdjustments(valid)
     ? `\n\n## 局内修正\n\n属性表保留制卡原始值。以下修正已经计入检定，临时效果需要主持人手动结束。\n\n${valid.adjustments!.permanent.map((entry) => `- 长期 · ${adjustmentLabel(valid, entry.target, entry.key)} ${entry.amount >= 0 ? '+' : ''}${entry.amount}${entry.reason ? ` · ${clean(entry.reason)}` : ''}`).join('\n')}\n${valid.adjustments!.temporary.map((effect) => `- 临时 · ${clean(effect.name)} · ${effect.enabled ? '生效中' : '已停用'} · ${effect.changes.map((entry) => `${adjustmentLabel(valid, entry.target, entry.key)} ${entry.amount >= 0 ? '+' : ''}${entry.amount}`).join('、')} · 结束条件：${clean(effect.endCondition) || '主持人手动结束'}`).join('\n')}\n\n当前生效属性：${(valid.rule === 'dnd' ? DND_ATTRIBUTES : COC_ATTRIBUTES).map(({ key, label }) => `${label} ${effective.attributes[key]}`).join(' · ')}`
     : '';
   const rows = (valid.rule === 'dnd' ? DND_ATTRIBUTES : COC_ATTRIBUTES)
     .map(({ key, label }) => `| ${label} | ${valid.attributes[key]} |`)
     .join('\n');
-  return `# ${heading} · 人物卡\n\n规则：${rule}\n\n职业：${valid.occupation.replace(/[\r\n]/g, ' ')}\n\n| 属性 | 数值 |\n| --- | ---: |\n${rows}\n\nHP ${valid.hp}/${valid.maxHp}${valid.rule === 'coc' ? ` · MP ${valid.mp}/${valid.maxMp} · SAN ${valid.san}/${valid.maxSan}` : ` · AC ${effective.ac}${passive}`}${adjustments}\n\n## 可再次导入的数据\n\n下方 JSON 是完整、可移植的人物记录；上方摘要仅供阅读。重新导入时以 JSON 为准。\n\n\`\`\`json\n${json}\n\`\`\`\n`;
+  return `# ${heading} · 人物卡\n\n规则：${rule}\n\n${gender}职业：${valid.occupation.replace(/[\r\n]/g, ' ')}\n\n| 属性 | 数值 |\n| --- | ---: |\n${rows}\n\nHP ${valid.hp}/${valid.maxHp}${valid.rule === 'coc' ? ` · MP ${valid.mp}/${valid.maxMp} · SAN ${valid.san}/${valid.maxSan}` : ` · AC ${effective.ac}${passive}`}${specialtySummary}${adjustments}\n\n## 可再次导入的数据\n\n下方 JSON 是完整、可移植的人物记录；上方摘要仅供阅读。重新导入时以 JSON 为准。\n\n\`\`\`json\n${json}\n\`\`\`\n`;
 }

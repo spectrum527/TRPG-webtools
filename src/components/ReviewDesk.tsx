@@ -13,7 +13,7 @@ import type { Character, Item, Member, Room, RoomAction } from '../../shared/typ
 import { COC_ATTRIBUTES, DND_ATTRIBUTES, DND_SKILLS } from '../../shared/catalog';
 import {
   COC_CAREER_SOURCE_LABELS,
-  COC_SKILL_CATALOG,
+  cocSkillCatalogForCard,
   COC_SKILL_FAMILIES,
   cocOccupationProfile,
   cocSkillBase,
@@ -240,6 +240,7 @@ function AuditCard({ card }: { card: Character }) {
   return (
     <div className="audit-card">
       <p>
+        {card.gender && `${card.gender} · `}
         {card.ancestry || '未填写种族／国籍'} · {card.age} 岁
         {card.rule === 'dnd' && ` · Lv.${card.level}`}
       </p>
@@ -394,7 +395,9 @@ function CocAudit({ card }: { card: Character }) {
   const wealth = investigator?.wealth ? cocWealthValues(card, investigator.wealth) : undefined;
   const session = card.cocSession;
   const skillNames = new Map(
-    [...COC_SKILL_CATALOG, ...(career?.customSkills ?? [])].map(({ key, label }) => [key, label]),
+    [...cocSkillCatalogForCard(career, true), ...(career?.customSkills ?? [])].map(
+      ({ key, label }) => [key, label],
+    ),
   );
   const skillName = (key: string) => skillNames.get(key) ?? key;
   return (
